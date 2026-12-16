@@ -125,28 +125,6 @@ public class LocalFileUploadStore implements UploadStore {
             throw new RuntimeException("TUS uploads directory is not writable: " + uploadBaseDir);
         }
 
-        if (tusRuntimeConfig.lockTimeout().isNegative()) {
-            throw new RuntimeException("quarkus.http-tus.lock-timeout must not be negative (0 disables reclamation): "
-                    + tusRuntimeConfig.lockTimeout());
-        }
-        if (tusRuntimeConfig.expiration().isNegative()) {
-            throw new RuntimeException("quarkus.http-tus.expiration must not be negative (0 disables expiry): "
-                    + tusRuntimeConfig.expiration());
-        }
-
-        if (tusRuntimeConfig.maxChunkSize().asLongValue() > tusRuntimeConfig.maxSize().asLongValue()) {
-            throw new RuntimeException("quarkus.http-tus.max-chunk-size (" + tusRuntimeConfig.maxChunkSize().asLongValue()
-                    + ") must not exceed quarkus.http-tus.max-size (" + tusRuntimeConfig.maxSize().asLongValue() + ")");
-        }
-
-        Set<String> supported = Set.of("sha1", "md5", "sha256");
-        for (String alg : tusRuntimeConfig.checksumAlgorithms()) {
-            String trimmed = alg.trim().toLowerCase();
-            if (!trimmed.isEmpty() && !supported.contains(trimmed)) {
-                LOG.warnf("Unsupported checksum algorithm configured: '%s' (supported: %s)", trimmed, supported);
-            }
-        }
-
         lockDirectory();
         initValidated.set(true);
 

@@ -34,6 +34,9 @@ public abstract class BufferingUploadStore implements UploadStore {
      * Appends {@code data} to the upload's bytes. Called from {@link #commitChunk} while the
      * framework holds the upload's lock; {@code offset} is the upload's current offset, i.e.
      * where the first byte lands. Store bytes only — the adapter advances the record.
+     * <p>
+     * Write at {@code offset}, over whatever is there, rather than at the end: if this succeeds but
+     * persisting the record then fails, the client sends the same bytes again.
      */
     protected abstract void appendBytes(String id, long offset, byte[] data);
 
