@@ -263,4 +263,59 @@ class TusProtocolClientTest {
         server.enqueue(ScriptedTusServer.Canned.of(204, Map.of("Tus-Version", "1.0.0")));
         client.options().await().atMost(TIMEOUT); // the only connection of the pool is free
     }
+
+    @Test
+    void readsRetryAfterAsSecondsOrAsADate() {
+        assertEquals(Duration.ofSeconds(7), TusProtocolClient.parseRetryAfter(" 7 "));
+        assertEquals(Duration.ZERO, TusProtocolClient.parseRetryAfter("-7"));
+        assertEquals(Duration.ZERO, TusProtocolClient.parseRetryAfter("Wed, 21 Oct 2015 07:28:00 GMT"));
+        Duration future = TusProtocolClient.parseRetryAfter(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+                .format(java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(5)));
+        assertTrue(future.compareTo(Duration.ofMinutes(4)) > 0 && future.compareTo(Duration.ofMinutes(5)) <= 0);
+        assertNull(TusProtocolClient.parseRetryAfter("soon"));
+        assertNull(TusProtocolClient.parseRetryAfter(null));
+    }
+
+    /** Credentials go only to the origin that the application has chosen. */
+    @Test
+    void anOriginIsSchemeHostAndPort() {
+        assertTrue(TusProtocolClient.sameOrigin("https://example.com/tus", "HTTPS://EXAMPLE.com:443/other"));
+        assertTrue(TusProtocolClient.sameOrigin("http://example.com:80/tus", "http://example.com/tus/a"));
+        assertFalse(TusProtocolClient.sameOrigin("https://example.com/tus", "http://example.com/tus"));
+        assertFalse(TusProtocolClient.sameOrigin("https://example.com/tus", "https://example.org/tus"));
+        assertFalse(TusProtocolClient.sameOrigin("https://example.com/tus", "https://example.com:8443/tus"));
+    }
+
+    @Test
+    void anOriginMayHaveAHostNameThatJavaDoesNotParse() {
+        assertTrue(TusProtocolClient.sameOrigin("http://my_host:81/tus", "http://MY_HOST:81/tus/a"));
+        assertFalse(TusProtocolClient.sameOrigin("http://my_host:81/tus", "http://my_host:82/tus"));
+        assertFalse(TusProtocolClient.sameOrigin("http://my_host/tus", "https://my_host/tus"));
+        assertFalse(TusProtocolClient.sameOrigin("http://my_host/tus", "http://example.com/tus"));
+        assertFalse(TusProtocolClient.sameOrigin("http://example.com/tus", "http://my_host/tus"));
+    }
+
+    @Test
+    void resolvesALocationAgainstAUrlWithoutAPath() {
+        assertEquals("http://example.com/files/a", TusProtocolClient.resolveLocation("http://example.com", "files/a"));
+    }
+
+    /** Over HTTP/2, only the stream of the failed request ends. The connection stays for the others. */
+    @Test
+    void aFailedBodyOverHttp2LeavesTheConnectionOpen() {
+        client.close();
+        client = new TusProtocolClient(vertx, TusTarget.builder(server.url()).requestTimeout(TIMEOUT)
+                .httpClientOptions((options, pool) -> options
+                        .setProtocolVersion(io.vertx.core.http.HttpVersion.HTTP_2)
+                        .setHttp2ClearTextUpgrade(false))
+                .build());
+        server.handle("HEAD", "/tus/u1", r -> ScriptedTusServer.Canned.of(200, Map.of("Upload-Offset", "3")));
+        Multi<Buffer> broken = Multi.createBy().concatenating().streams(Multi.createFrom().item(Buffer.buffer("abc")),
+                Multi.createFrom().failure(new IllegalStateException("disk")));
+
+        var e = assertThrows(IllegalStateException.class, () -> client.patch(server.url() + "/u1", 0, broken,
+                TusPatchOptions.builder().contentLength(10).build()).await().atMost(TIMEOUT));
+        assertEquals("disk", e.getMessage());
+        assertEquals(3, client.offset(server.url() + "/u1").await().atMost(TIMEOUT));
+    }
 }

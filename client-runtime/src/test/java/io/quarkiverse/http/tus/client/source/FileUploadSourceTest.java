@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.quarkiverse.http.tus.client.error.TusClientException;
 import io.smallrye.mutiny.Multi;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -118,5 +119,21 @@ class FileUploadSourceTest {
         UploadSource source = UploadSource.oneShot(data, CONTENT.length());
 
         assertThrows(IllegalStateException.class, () -> source.slice(7));
+    }
+
+    @Test
+    void aMissingFileFailsAtOnce(@TempDir Path dir) {
+        Path missing = dir.resolve("missing");
+        var e = assertThrows(TusClientException.class, () -> UploadSource.ofFile(vertx, missing));
+        assertTrue(e.getMessage().contains(missing.toString()), e.getMessage());
+    }
+
+    @Test
+    void aFileThatDisappearsFailsTheRead(@TempDir Path dir) throws IOException {
+        Path file = Files.writeString(dir.resolve("data"), "hello");
+        UploadSource source = UploadSource.ofFile(vertx, file);
+        Files.delete(file);
+        assertThrows(Exception.class,
+                () -> source.slice(0).collect().asList().await().atMost(java.time.Duration.ofSeconds(5)));
     }
 }

@@ -1,6 +1,8 @@
 package io.quarkiverse.http.tus.it;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Set;
@@ -324,5 +326,53 @@ class TusFaultyStoreTest extends TusUploadTestBase {
         Stores.unlock(store(), store().nextHolder);
         given().header("Tus-Resumable", "1.0.0").when().head(merged).then().statusCode(200);
         assertArrayEquals("abc".getBytes(), store().getData(id));
+    }
+
+    @Test
+    void aFailureToCreateAnUploadIsA500WithoutDetails() {
+        String partial = createPartialUpload(3);
+        uploadData(partial, "abc".getBytes(), 0);
+        store().failCreate.set(true);
+
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Length", "10")
+                .when().post("/tus").then().statusCode(500).body(not(containsString("reachable")));
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(500).body(not(containsString("reachable")));
+
+        given().header("Tus-Resumable", "1.0.0").when().head(partial).then().statusCode(200);
+    }
+
+    /** The client can send the same request again, because the parts are still there. */
+    @Test
+    void aFailedConcatenationKeepsThePartsAndRemovesTheFinalUpload() {
+        String partial = createPartialUpload(3);
+        uploadData(partial, "abc".getBytes(), 0);
+        store().failConcatenate.set(true);
+
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(500).body(not(containsString("reachable")));
+        assertTrue(Stores.find(store(), store().lastCreatedId).isEmpty());
+
+        store().failConcatenate.set(false);
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(201);
+    }
+
+    /** HEAD joins the parts if they are complete by now. A failure leaves that to the next request. */
+    @Test
+    void aFailedConcatenationDoesNotBreakHead() {
+        String partial = createPartialUpload(3);
+        String pending = given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(201).extract().header("Location");
+        store().failConcatenate.set(true);
+        uploadData(partial, "abc".getBytes(), 0);
+
+        given().header("Tus-Resumable", "1.0.0").when().head(pending).then().statusCode(200);
+        assertTrue(Stores.find(store(), extractId(pending)).orElseThrow().isFinalConcat());
+
+        store().failConcatenate.set(false);
+        given().header("Tus-Resumable", "1.0.0").when().head(pending).then().statusCode(200)
+                .header("Upload-Length", "3");
+        assertArrayEquals("abc".getBytes(), store().getData(extractId(pending)));
     }
 }

@@ -673,4 +673,38 @@ abstract class TusUploadTestBase {
         given().header("Tus-Resumable", "1.0.0").header("Upload-Length", "-1")
                 .when().post("/tus").then().statusCode(400);
     }
+
+    @Test
+    public void testConcatenationRefusesWhatIsNoPartialUpload() {
+        for (String reference : new String[] { "/tus/.hidden", createUpload(10), "" }) {
+            given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + reference)
+                    .when().post("/tus").then().statusCode(400);
+        }
+    }
+
+    /** Each part is small enough, but not all of them together. */
+    @Test
+    public void testConcatenationThatWouldExceedTheMaximumSizeReturns413() {
+        String parts = createPartialUpload(60_000_000) + " " + createPartialUpload(60_000_000);
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + parts)
+                .when().post("/tus").then().statusCode(413);
+    }
+
+    /** The declared length limits a body whose own length is not known in advance. */
+    @Test
+    public void testChunkedBodyBeyondTheUploadLengthIsRefused() throws Exception {
+        String location = createUpload(10);
+        int status = RawHttp.chunked("PATCH " + location + " HTTP/1.1\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: 0\r\n"
+                + "Content-Type: application/offset+octet-stream", new byte[11]);
+        assertEquals(409, status);
+        given().header("Tus-Resumable", "1.0.0").when().head(location).then().header("Upload-Offset", "0");
+    }
+
+    /** A client may wait for the permission to send a large body. */
+    @Test
+    public void testExpectContinueIsAnswered() throws Exception {
+        String location = createUpload(10);
+        assertEquals("100 204", RawHttp.afterContinue("PATCH " + location + " HTTP/1.1\r\nTus-Resumable: 1.0.0\r\n"
+                + "Upload-Offset: 0\r\nContent-Type: application/offset+octet-stream", new byte[10]));
+    }
 }
