@@ -109,7 +109,7 @@ A subscriber that connects mid-upload receives the current state at once. The st
 
 == Custom Events
 
-The `io.quarkiverse.httptus.sse.TusSseService` bean has a method for sending custom events to connected clients:
+The `io.quarkiverse.http.tus.sse.TusSseService` bean has a method for sending custom events to connected clients:
 
 [source,java]
 ----

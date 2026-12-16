@@ -13,14 +13,14 @@ The client ships as a separate extension from the server. An application can dep
 [source,kotlin,subs=attributes+]
 ----
 // Server only
-implementation("io.quarkiverse.httptus:quarkus-http-tus:{project-version}")
+implementation("io.quarkiverse.http.tus:quarkus-http-tus:{project-version}")
 
 // Client only
-implementation("io.quarkiverse.httptus:quarkus-http-tus-client:{project-version}")
+implementation("io.quarkiverse.http.tus:quarkus-http-tus-client:{project-version}")
 
 // Both
-implementation("io.quarkiverse.httptus:quarkus-http-tus:{project-version}")
-implementation("io.quarkiverse.httptus:quarkus-http-tus-client:{project-version}")
+implementation("io.quarkiverse.http.tus:quarkus-http-tus:{project-version}")
+implementation("io.quarkiverse.http.tus:quarkus-http-tus-client:{project-version}")
 ----
 
 === Maven
@@ -29,14 +29,14 @@ implementation("io.quarkiverse.httptus:quarkus-http-tus-client:{project-version}
 ----
 <!-- Server only -->
 <dependency>
-    <groupId>io.quarkiverse.httptus</groupId>
+    <groupId>io.quarkiverse.http.tus</groupId>
     <artifactId>quarkus-http-tus</artifactId>
     <version>{project-version}</version>
 </dependency>
 
 <!-- Client only -->
 <dependency>
-    <groupId>io.quarkiverse.httptus</groupId>
+    <groupId>io.quarkiverse.http.tus</groupId>
     <artifactId>quarkus-http-tus-client</artifactId>
     <version>{project-version}</version>
 </dependency>
@@ -73,10 +73,10 @@ quarkus.http-tus.client.url=http://localhost:8080/tus
 ----
 import jakarta.inject.Inject;
 import io.smallrye.mutiny.Uni;
-import io.quarkiverse.httptus.client.TusClient;
-import io.quarkiverse.httptus.client.TusUploadRequest;
-import io.quarkiverse.httptus.client.model.TusUploadResult;
-import io.quarkiverse.httptus.client.source.UploadSource;
+import io.quarkiverse.http.tus.client.TusClient;
+import io.quarkiverse.http.tus.client.TusUploadRequest;
+import io.quarkiverse.http.tus.client.model.TusUploadResult;
+import io.quarkiverse.http.tus.client.source.UploadSource;
 
 import java.nio.file.Path;
 
@@ -105,9 +105,9 @@ Outside CDI, build one directly with `TusClient.create(vertx, TusClientOptions.b
 ----
 import io.smallrye.mutiny.Multi;
 import io.vertx.core.buffer.Buffer;
-import io.quarkiverse.httptus.client.TusCreateOptions;
-import io.quarkiverse.httptus.client.TusPatchOptions;
-import io.quarkiverse.httptus.client.model.TusUpload;
+import io.quarkiverse.http.tus.client.TusCreateOptions;
+import io.quarkiverse.http.tus.client.TusPatchOptions;
+import io.quarkiverse.http.tus.client.model.TusUpload;
 
 Buffer chunk1 = ...; // e.g. the next frame off an upstream stream being relayed
 Buffer chunk2 = ...;
@@ -198,7 +198,7 @@ This requires the target server to advertise the `concatenation` extension; if i
 ----
 import io.vertx.core.MultiMap;
 import jakarta.enterprise.context.ApplicationScoped;
-import io.quarkiverse.httptus.client.TusRequestCustomizer;
+import io.quarkiverse.http.tus.client.TusRequestCustomizer;
 
 @ApplicationScoped
 public class BearerTokenCustomizer implements TusRequestCustomizer {
@@ -232,7 +232,7 @@ import io.vertx.core.http.PoolOptions;
 import io.vertx.core.net.PemTrustOptions;
 import io.vertx.core.net.ProxyOptions;
 import jakarta.enterprise.context.ApplicationScoped;
-import io.quarkiverse.httptus.client.TusHttpClientCustomizer;
+import io.quarkiverse.http.tus.client.TusHttpClientCustomizer;
 
 @ApplicationScoped
 public class PrivateCaAndProxy implements TusHttpClientCustomizer {

@@ -4,7 +4,7 @@
 [![All Contributors](https://img.shields.io/badge/all_contributors-1-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 
-[![Version](https://img.shields.io/maven-central/v/io.quarkiverse.httptus/quarkus-http-tus-parent?logo=apache-maven&style=flat-square)](https://central.sonatype.com/artifact/io.quarkiverse.httptus/quarkus-http-tus-parent)
+[![Version](https://img.shields.io/maven-central/v/io.quarkiverse.http.tus/quarkus-http-tus-parent?logo=apache-maven&style=flat-square)](https://central.sonatype.com/artifact/io.quarkiverse.http.tus/quarkus-http-tus-parent)
 [![Build](https://github.com/quarkiverse/quarkus-http-tus/actions/workflows/build.yml/badge.svg)](https://github.com/quarkiverse/quarkus-http-tus/actions/workflows/build.yml)
 
 Quarkus extensions for the [TUS resumable upload protocol](https://tus.io/protocols/resumable-upload) (v1.0.0): a server and a client.
@@ -30,7 +30,7 @@ Add the server extension, replacing `LATEST_VERSION` with the version shown in t
 
 ```xml
 <dependency>
-    <groupId>io.quarkiverse.httptus</groupId>
+    <groupId>io.quarkiverse.http.tus</groupId>
     <artifactId>quarkus-http-tus</artifactId>
     <version>LATEST_VERSION</version>
 </dependency>
@@ -74,7 +74,7 @@ The extension registers the following endpoints at `/tus`:
 import io.quarkus.logging.Log;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.httptus.event.*;
+import io.quarkiverse.http.tus.event.*;
 
 @ApplicationScoped
 public class UploadEventHandler {
