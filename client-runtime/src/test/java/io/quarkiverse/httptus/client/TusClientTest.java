@@ -92,7 +92,7 @@ class TusClientTest {
         client.close();
         var invoked = new AtomicBoolean(false);
         client = TusClient.create(vertx, TusClientOptions.builder(server.url())
-                .httpClientOptions(opts -> invoked.set(true))
+                .httpClientOptions((opts, pool) -> invoked.set(true))
                 .build());
         assertTrue(invoked.get(), "TusClient.create must apply the hook when building the HTTP client");
     }

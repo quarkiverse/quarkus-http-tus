@@ -1,6 +1,7 @@
 package io.quarkiverse.httptus.client;
 
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -10,16 +11,25 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+
+import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.client.error.TusProtocolException;
+import io.quarkiverse.httptus.client.error.TusRateLimitedException;
 import io.quarkiverse.httptus.client.model.TusServerCapabilities;
 import io.quarkiverse.httptus.client.model.TusUpload;
 import io.smallrye.mutiny.Multi;
+import io.smallrye.mutiny.TimeoutException;
 import io.smallrye.mutiny.Uni;
+import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpVersion;
+import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.core.http.HttpClient;
@@ -28,9 +38,13 @@ import io.vertx.mutiny.core.http.HttpClientResponse;
 /**
  * Speaks the base TUS protocol plus the creation and creation-with-upload extensions over HTTP.
  */
-public class TusProtocolClient {
+public class TusProtocolClient implements AutoCloseable {
+
+    private static final Logger LOG = Logger.getLogger(TusProtocolClient.class);
 
     private static final String TUS_RESUMABLE = "1.0.0";
+
+    private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
 
     private final TusTarget target;
     private final HttpClient httpClient;
@@ -39,9 +53,12 @@ public class TusProtocolClient {
         this.target = target;
         HttpClientOptions options = new HttpClientOptions();
         target.connectTimeout().ifPresent(d -> options.setConnectTimeout((int) d.toMillis()));
+        target.idleTimeout().ifPresent(d -> options.setIdleTimeoutUnit(TimeUnit.MILLISECONDS)
+                .setIdleTimeout((int) Math.min(d.toMillis(), Integer.MAX_VALUE)));
+        PoolOptions poolOptions = new PoolOptions().setHttp1MaxSize(target.maxPoolSize());
         // Last, so the hook can override anything set above.
-        target.httpClientOptions().ifPresent(hook -> hook.customize(options));
-        this.httpClient = Vertx.newInstance(vertx).createHttpClient(options);
+        target.httpClientOptions().ifPresent(hook -> hook.customize(options, poolOptions));
+        this.httpClient = Vertx.newInstance(vertx).createHttpClient(options, poolOptions);
     }
 
     public Uni<TusServerCapabilities> options() {
@@ -120,7 +137,15 @@ public class TusProtocolClient {
         if (offsetHeader == null) {
             throw new TusProtocolException("Missing required Upload-Offset header");
         }
-        return Long.parseLong(offsetHeader);
+        return parseLong("Upload-Offset", offsetHeader);
+    }
+
+    private static long parseLong(String header, String value) {
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            throw new TusProtocolException("Malformed " + header + " header: " + value);
+        }
     }
 
     /**
@@ -133,55 +158,176 @@ public class TusProtocolClient {
      * itself depends on deadlocks. Call it from a worker thread, a shutdown hook, or after leaving
      * the Vert.x context.
      */
+    @Override
     public void close() {
-        httpClient.close().await().indefinitely();
+        try {
+            httpClient.close().await().atMost(CLOSE_TIMEOUT);
+        } catch (TimeoutException e) {
+            // Vert.x first flushes what has been written, which a server that stopped reading
+            // prevents. The idle timeout ends such a connection.
+            LOG.debugf("Some connections to %s are still open after %s", target.url(), CLOSE_TIMEOUT);
+        }
     }
 
     private Uni<HttpClientResponse> request(HttpMethod method, String url, MultiMap headers,
             Multi<io.vertx.core.buffer.Buffer> body, long bodyLength, Set<Integer> expectedStatuses) {
-        RequestOptions options = new RequestOptions()
-                .setMethod(method)
-                .setAbsoluteURI(url);
-        target.requestTimeout().ifPresent(d -> options.setTimeout(d.toMillis()));
+        // Deferred, so that each subscription is a request of its own, with headers of its own.
+        return Uni.createFrom().deferred(() -> {
+            RequestOptions options = new RequestOptions()
+                    .setMethod(method)
+                    .setAbsoluteURI(url);
+            target.requestTimeout().ifPresent(d -> options.setTimeout(d.toMillis()));
 
-        headers.set("Tus-Resumable", TUS_RESUMABLE);
-        target.customizer().ifPresent(c -> c.customize(method.name(), url, headers));
+            MultiMap requestHeaders = MultiMap.caseInsensitiveMultiMap().addAll(headers);
+            requestHeaders.set("Tus-Resumable", TUS_RESUMABLE);
+            target.customizer().filter(c -> c.appliesToOtherOrigins() || sameOrigin(target.url(), url))
+                    .ifPresent(c -> c.customize(method.name(), url, requestHeaders));
 
-        return httpClient.request(options)
-                .invoke(req -> headers.forEach(entry -> req.putHeader(entry.getKey(), entry.getValue())))
-                .flatMap(req -> {
-                    if (body != null) {
+            Exchange exchange = new Exchange();
+            // Not the Mutiny variant: cancelling that does not give back a connection which the pool
+            // hands over later.
+            Future<HttpClientRequest> opening = httpClient.getDelegate().request(options).onSuccess(exchange::opened);
+            return Uni.createFrom().completionStage(opening.toCompletionStage())
+                    .map(io.vertx.mutiny.core.http.HttpClientRequest::newInstance)
+                    .invoke(req -> requestHeaders.forEach(entry -> req.putHeader(entry.getKey(), entry.getValue())))
+                    .flatMap(req -> {
+                        if (body == null) {
+                            return req.send();
+                        }
                         if (bodyLength >= 0) {
                             req.putHeader("Content-Length", Long.toString(bodyLength));
                         } else {
                             req.putHeader("Transfer-Encoding", "chunked");
                         }
-                        // A failed body leaves the request half-sent, and the server then waits
-                        // for the rest until its idle timeout. End the request, and fail with the
-                        // body's own failure. On HTTP/1.x a reset does not reliably reach the
-                        // server, so the connection is closed; on HTTP/2 the stream is reset.
-                        AtomicReference<Throwable> bodyFailure = new AtomicReference<>();
-                        Multi<io.vertx.core.buffer.Buffer> guarded = body.onFailure().invoke(e -> {
-                            bodyFailure.set(e);
-                            if (req.version() == io.vertx.core.http.HttpVersion.HTTP_2) {
-                                req.resetAndForget(0, e);
-                            } else {
-                                req.connection().closeAndForget();
-                            }
-                        });
-                        return req.send(guarded)
-                                .onFailure().transform(e -> bodyFailure.get() != null ? bodyFailure.get() : e);
-                    }
-                    return req.send();
-                })
-                .flatMap(resp -> resp.body().map(ignored -> resp))
-                .flatMap(resp -> {
-                    if (expectedStatuses.contains(resp.statusCode())) {
-                        return Uni.createFrom().item(resp);
-                    }
-                    boolean expired = resp.statusCode() == 410;
-                    return Uni.createFrom().failure(TusClientUtils.fromStatus(resp.statusCode(), expired));
-                });
+                        return req.send(exchange.track(body)).onFailure().transform(exchange::cause);
+                    })
+                    .flatMap(resp -> resp.body().map(ignored -> resp))
+                    .onTermination().invoke(exchange::terminated)
+                    .flatMap(resp -> {
+                        if (expectedStatuses.contains(resp.statusCode())) {
+                            return Uni.createFrom().item(resp);
+                        }
+                        if (resp.statusCode() == 429) {
+                            return Uni.createFrom().failure(new TusRateLimitedException("Too many requests",
+                                    parseRetryAfter(resp.getHeader("Retry-After"))));
+                        }
+                        boolean expired = resp.statusCode() == 410;
+                        return Uni.createFrom().failure(TusClientUtils.fromStatus(resp.statusCode(), expired));
+                    });
+        });
+    }
+
+    /**
+     * What must be released when a request ends early: the source of its body, which the Vert.x pipe
+     * never cancels, and its connection, which is of no use to another request once this one is cut off.
+     */
+    private static final class Exchange {
+
+        private HttpClientRequest request;
+        private Flow.Subscription bodySubscription;
+        private Throwable bodyFailure;
+        private boolean bodyPending;
+        private boolean terminated;
+
+        synchronized void opened(HttpClientRequest request) {
+            this.request = request;
+            if (terminated) {
+                request.reset();
+            }
+        }
+
+        Multi<io.vertx.core.buffer.Buffer> track(Multi<io.vertx.core.buffer.Buffer> body) {
+            synchronized (this) {
+                bodyPending = true;
+            }
+            return body
+                    .onSubscription().invoke(this::bodySubscribed)
+                    .onCompletion().invoke(this::bodyCompleted)
+                    .onFailure().invoke(this::bodyFailed);
+        }
+
+        /** The failure of the body, if there is one: that is why the request failed. */
+        synchronized Throwable cause(Throwable requestFailure) {
+            return bodyFailure != null ? bodyFailure : requestFailure;
+        }
+
+        private synchronized void bodySubscribed(Flow.Subscription subscription) {
+            bodySubscription = subscription;
+            if (terminated) {
+                subscription.cancel();
+            }
+        }
+
+        private synchronized void bodyCompleted() {
+            bodyPending = false;
+        }
+
+        private void bodyFailed(Throwable failure) {
+            synchronized (this) {
+                bodyFailure = failure;
+                bodyPending = false;
+            }
+            cutOff(failure);
+        }
+
+        void terminated(Object response, Throwable failure, boolean cancelled) {
+            Flow.Subscription unfinishedBody;
+            HttpClientRequest openRequest;
+            synchronized (this) {
+                terminated = true;
+                unfinishedBody = bodyPending ? bodySubscription : null;
+                openRequest = request;
+            }
+            if (unfinishedBody != null) {
+                unfinishedBody.cancel();
+                cutOff(failure);
+            } else if (cancelled && openRequest != null) {
+                openRequest.reset();
+            }
+        }
+
+        /**
+         * Ends a request whose body is incomplete; the server would wait for the rest until its idle
+         * timeout. On HTTP/1.x a reset does not reliably reach the server, so the connection is closed.
+         * If the server has stopped reading, that takes effect after the idle timeout of this client.
+         */
+        private void cutOff(Throwable reason) {
+            if (request.version() == HttpVersion.HTTP_1_1 || request.version() == HttpVersion.HTTP_1_0) {
+                request.connection().close();
+            } else {
+                request.reset(0, reason);
+            }
+        }
+    }
+
+    /** {@code Retry-After} is a number of seconds or a date; anything else is ignored. */
+    static Duration parseRetryAfter(String header) {
+        if (header == null) {
+            return null;
+        }
+        try {
+            return Duration.ofSeconds(Math.max(0, Long.parseLong(header.trim())));
+        } catch (NumberFormatException notSeconds) {
+            try {
+                Instant at = Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(header.trim()));
+                Duration wait = Duration.between(Instant.now(), at);
+                return wait.isNegative() ? Duration.ZERO : wait;
+            } catch (DateTimeParseException notADate) {
+                return null;
+            }
+        }
+    }
+
+    static boolean sameOrigin(String first, String second) {
+        URI a = URI.create(first);
+        URI b = URI.create(second);
+        return a.getScheme().equalsIgnoreCase(b.getScheme())
+                && String.valueOf(a.getHost()).equalsIgnoreCase(String.valueOf(b.getHost()))
+                && port(a) == port(b);
+    }
+
+    private static int port(URI uri) {
+        return uri.getPort() >= 0 ? uri.getPort() : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     private TusServerCapabilities toCapabilities(HttpClientResponse resp) {
@@ -189,7 +335,8 @@ public class TusProtocolClient {
         Set<String> extensions = new HashSet<>(splitCsv(resp.getHeader("Tus-Extension")));
         Set<String> checksumAlgorithms = new HashSet<>(splitCsv(resp.getHeader("Tus-Checksum-Algorithm")));
         String maxSizeHeader = resp.getHeader("Tus-Max-Size");
-        OptionalLong maxSize = maxSizeHeader == null ? OptionalLong.empty() : OptionalLong.of(Long.parseLong(maxSizeHeader));
+        OptionalLong maxSize = maxSizeHeader == null ? OptionalLong.empty()
+                : OptionalLong.of(parseLong("Tus-Max-Size", maxSizeHeader));
         return new TusServerCapabilities(versions, extensions, maxSize, checksumAlgorithms);
     }
 
@@ -201,18 +348,31 @@ public class TusProtocolClient {
         String resolvedUrl = resolveLocation(target.url(), location);
 
         String offsetHeader = resp.getHeader("Upload-Offset");
-        long offset = offsetHeader == null ? 0L : Long.parseLong(offsetHeader);
+        long offset = offsetHeader == null ? 0L : parseLong("Upload-Offset", offsetHeader);
 
         Optional<Instant> expiresAt = parseUploadExpires(resp.getHeader("Upload-Expires"));
 
         return new TusUpload(resolvedUrl, offset, declaredLength, expiresAt);
     }
 
+    /** Resolves {@code Location} as RFC 3986 says, and refuses one that would send the upload without TLS. */
     static String resolveLocation(String targetUrl, String location) {
-        // Resolve as if the target URL names a directory: a relative Location (no leading "/")
-        // is meant to sit alongside it, not replace its last path segment.
-        String base = targetUrl.endsWith("/") ? targetUrl : targetUrl + "/";
-        return URI.create(base).resolve(location).toString();
+        URI resolved;
+        try {
+            URI base = URI.create(targetUrl);
+            if (base.getRawPath().isEmpty()) {
+                base = base.resolve("/");
+            }
+            resolved = base.resolve(location);
+            if ("https".equalsIgnoreCase(base.getScheme()) && "http".equalsIgnoreCase(resolved.getScheme())) {
+                throw new TusProtocolException("The server placed the upload at " + resolved + ", which does not use TLS"
+                        + " although " + targetUrl + " does. If the server is behind a proxy, it must use the"
+                        + " forwarded scheme.");
+            }
+        } catch (IllegalArgumentException e) {
+            throw new TusProtocolException("Malformed Location header: " + location);
+        }
+        return resolved.toString();
     }
 
     static Optional<Instant> parseUploadExpires(String header) {

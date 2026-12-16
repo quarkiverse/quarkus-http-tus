@@ -1,5 +1,7 @@
 package io.quarkiverse.httptus.client;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -24,12 +26,15 @@ public final class TusUploadRequest {
 
     private TusUploadRequest(Builder builder) {
         this.source = builder.source;
-        this.metadata = builder.metadata;
+        // Not Map.copyOf: a null value is allowed, and means a key without one.
+        this.metadata = Collections.unmodifiableMap(new LinkedHashMap<>(builder.metadata));
         this.chunkSize = builder.chunkSize == null
                 ? null
                 : TusClientOptions.validateChunkSize(builder.chunkSize, "chunkSize");
         this.checksumAlgorithm = builder.checksumAlgorithm;
-        this.parallelism = builder.parallelism;
+        this.parallelism = builder.parallelism == null
+                ? null
+                : (Integer) TusClientOptions.atLeast(1, builder.parallelism, "parallelism");
         this.onProgress = builder.onProgress;
     }
 

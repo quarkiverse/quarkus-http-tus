@@ -189,7 +189,7 @@ class TusProtocolClientTest {
         client.close();
         var seen = new java.util.concurrent.atomic.AtomicReference<io.vertx.core.http.HttpClientOptions>();
         client = new TusProtocolClient(vertx, TusTarget.builder(server.url())
-                .httpClientOptions(opts -> {
+                .httpClientOptions((opts, pool) -> {
                     seen.set(opts);
                     opts.setDecompressionSupported(true);
                 })

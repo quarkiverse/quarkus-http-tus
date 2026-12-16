@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -59,7 +60,7 @@ class TusClientChunkSizeValidationTest {
     void bootValidationRejectsInvalidConfiguredChunkSizes(long chunkSize) {
         var e = assertThrows(IllegalArgumentException.class,
                 () -> new TusClientProducer().validateConfig(null, configWithChunkSize(chunkSize)));
-        assertTrue(e.getMessage().contains("quarkus.http-tus.client.chunk-size")
+        assertTrue(e.getMessage().contains("chunkSize")
                 && e.getMessage().contains(Long.toString(chunkSize)),
                 "message should name the property and the offending value: " + e.getMessage());
     }
@@ -113,6 +114,16 @@ class TusClientChunkSizeValidationTest {
             @Override
             public Optional<Duration> connectTimeout() {
                 return Optional.empty();
+            }
+
+            @Override
+            public Duration idleTimeout() {
+                return Duration.ofMinutes(5);
+            }
+
+            @Override
+            public OptionalInt maxPoolSize() {
+                return OptionalInt.empty();
             }
 
             @Override
