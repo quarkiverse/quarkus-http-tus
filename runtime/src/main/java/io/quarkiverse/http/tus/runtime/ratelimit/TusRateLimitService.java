@@ -23,7 +23,10 @@ public class TusRateLimitService {
     }
 
     public void cleanupIdleBuckets() {
-        long cutoff = System.currentTimeMillis() - 3_600_000L; // 1 hour
+        removeBucketsUnusedSince(System.currentTimeMillis() - 3_600_000L); // 1 hour
+    }
+
+    void removeBucketsUnusedSince(long cutoff) {
         buckets.entrySet().removeIf(entry -> entry.getValue().getLastAccessTime() < cutoff);
     }
 

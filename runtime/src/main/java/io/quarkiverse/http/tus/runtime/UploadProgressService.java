@@ -1,7 +1,5 @@
 package io.quarkiverse.http.tus.runtime;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -51,21 +49,12 @@ public class UploadProgressService {
     }
 
     public void cleanupExpiredEntries() {
-        long now = System.currentTimeMillis();
-        List<String> expired = new ArrayList<>();
+        removeEntriesUpdatedBefore(System.currentTimeMillis() - PROGRESS_TTL_MS);
+    }
 
-        for (Map.Entry<String, ProgressEntry> entry : uploads.entrySet()) {
-            if (now - entry.getValue().lastUpdatedAt > PROGRESS_TTL_MS) {
-                expired.add(entry.getKey());
-            }
-        }
-
-        for (String id : expired) {
-            uploads.remove(id);
-        }
-
-        if (!expired.isEmpty()) {
-            LOG.debugf("Removed %d stale progress entries", expired.size());
-        }
+    void removeEntriesUpdatedBefore(long cutoff) {
+        int before = uploads.size();
+        uploads.values().removeIf(entry -> entry.lastUpdatedAt < cutoff);
+        LOG.debugf("Removed %d stale progress entries", before - uploads.size());
     }
 }

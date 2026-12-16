@@ -39,6 +39,10 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     public final AtomicBoolean plainIds = new AtomicBoolean();
     private final AtomicInteger idCounter = new AtomicInteger();
 
+    /** When set, {@link #createUpload} and {@link #concatenate} fail as a store does that is not reachable. */
+    public final AtomicBoolean failCreate = new AtomicBoolean();
+    public final AtomicBoolean failConcatenate = new AtomicBoolean();
+
     /** The next call of this SPI method finds that its lock was given to {@link #nextHolder}. */
     public volatile String loseLockBefore;
     public volatile UploadLock nextHolder;
@@ -62,6 +66,8 @@ public class FaultyUploadStore extends InMemoryUploadStore {
         callingThreads.clear();
         concatenateDelay = Duration.ZERO;
         plainIds.set(false);
+        failCreate.set(false);
+        failConcatenate.set(false);
         throwSyncFromStage.set(false);
         reportStaleOffsetAs.set(-1);
         wrapStreamFailures.set(false);
@@ -72,6 +78,9 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     @Override
     public Uni<String> createUpload(io.quarkiverse.http.tus.spi.UploadInfo info) {
         callingThreads.put("createUpload", Thread.currentThread().getName());
+        if (failCreate.get()) {
+            return Uni.createFrom().failure(new UploadStoreException("the storage is not reachable"));
+        }
         return super.createUpload(info).invoke(id -> lastCreatedId = id);
     }
 
@@ -83,6 +92,9 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     @Override
     public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) {
         loseLock("concatenate", finalLock);
+        if (failConcatenate.get()) {
+            return Uni.createFrom().failure(new UploadStoreException("the storage is not reachable"));
+        }
         if (concatenateDelay.isZero()) {
             return super.concatenate(finalLock, sourceLocks);
         }
