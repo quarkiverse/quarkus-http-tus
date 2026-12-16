@@ -61,7 +61,7 @@ import io.vertx.core.buffer.Buffer;
  * consecutive failure and is backed off and re-issued. Every other {@code TusClientException} (4xx
  * client errors like 413, protocol errors, etc.) fails fast with no retry. A retryable failure against
  * a non-replayable source fails immediately with a message naming that. Attempts are
- * consecutive-failure counters: a successful chunk resets the counter to zero, so {@code maxRetries}
+ * consecutive-failure counters: every byte that the server has stored resets the counter to zero, so {@code maxRetries}
  * bounds a run of consecutive failures, not the whole upload. The initial {@code create()} call is
  * only retried after a 429 (too many requests); any other failure there propagates as-is, since the
  * server may have created the upload.
@@ -107,7 +107,13 @@ public class TusClient implements AutoCloseable {
             TusServerCapabilities known = capabilities;
             return known != null
                     ? Uni.createFrom().item(known)
-                    : whenAllowed(protocol::options).invoke(answer -> capabilities = answer);
+                    : retrying(protocol::options, this::isRetryable, 0).invoke(answer -> {
+                        // An answer without a version is not from the TUS server, but for example
+                        // from a proxy in front of one that is starting.
+                        if (!answer.versions().isEmpty()) {
+                            capabilities = answer;
+                        }
+                    });
         });
     }
 
@@ -200,6 +206,7 @@ public class TusClient implements AutoCloseable {
 
         long chunkSize = request.chunkSize().orElse(options.chunkSize());
         Consumer<TusUploadProgress> onProgress = request.onProgress().orElse(null);
+        Consumer<TusUpload> onCreated = request.onCreated().orElse(null);
 
         if (parallelism > 1) {
             return capabilities().flatMap(caps -> {
@@ -207,7 +214,7 @@ public class TusClient implements AutoCloseable {
                 requireChecksumCapability(caps, checksumAlgorithm);
                 requireConcatenationCapability(caps);
                 return uploadParallel(source, length, parallelism, chunkSize, request.metadata(), onProgress,
-                        checksumAlgorithm);
+                        onCreated, checksumAlgorithm);
             });
         }
 
@@ -232,7 +239,7 @@ public class TusClient implements AutoCloseable {
                     if (deferLength) {
                         requireDeferLengthCapability(caps);
                     }
-                    return whenAllowed(() -> protocol.create(createOptions));
+                    return createEmpty(createOptions, onCreated);
                 })
                 .flatMap(created -> {
                     if (deferLength) {
@@ -299,14 +306,15 @@ public class TusClient implements AutoCloseable {
      * received of the PATCH that was cut off. The partial's URL is left for the server's expiration to reclaim.
      */
     private Uni<TusUploadResult> uploadParallel(UploadSource source, long length, int parallelism, long chunkSize,
-            Map<String, String> metadata, Consumer<TusUploadProgress> onProgress, String checksumAlgorithm) {
+            Map<String, String> metadata, Consumer<TusUploadProgress> onProgress, Consumer<TusUpload> onCreated,
+            String checksumAlgorithm) {
         List<PartialRange> ranges = splitRanges(length, parallelism);
         AtomicLong totalConfirmed = new AtomicLong(0);
 
         return Multi.createFrom().iterable(ranges)
                 .onItem().transformToUni(
                         range -> uploadPartial(source, range, chunkSize, totalConfirmed, length, onProgress,
-                                checksumAlgorithm))
+                                onCreated, checksumAlgorithm))
                 .merge(parallelism)
                 .collect().asList()
                 .flatMap(indexedUrls -> {
@@ -316,6 +324,7 @@ public class TusClient implements AutoCloseable {
                             .toList();
                     TusCreateOptions concatOptions = TusCreateOptions.builder().metadata(metadata).build();
                     return concatenate(orderedUrls, concatOptions)
+                            .invoke(finalUpload -> notify("onCreated", onCreated, finalUpload))
                             .map(finalUpload -> new TusUploadResult(finalUpload.url(), length));
                 });
     }
@@ -333,7 +342,7 @@ public class TusClient implements AutoCloseable {
      */
     private Uni<IndexedUrl> uploadPartial(UploadSource source, PartialRange range, long chunkSize,
             AtomicLong totalConfirmed, long totalLength, Consumer<TusUploadProgress> onProgress,
-            String checksumAlgorithm) {
+            Consumer<TusUpload> onCreated, String checksumAlgorithm) {
         UploadSource slice = rangeSource(source, range.from(), range.to());
         TusCreateOptions partialCreateOptions = TusCreateOptions.builder().length(range.length()).partial().build();
         AtomicLong lastReportedForThisPartial = new AtomicLong(0);
@@ -347,10 +356,21 @@ public class TusClient implements AutoCloseable {
                         reportProgress(onProgress, overall, totalLength);
                     }
                 };
-        return whenAllowed(() -> protocol.create(partialCreateOptions))
+        return createEmpty(partialCreateOptions, onCreated)
                 .flatMap(created -> uploadRange(created, slice, created.offset(), range.length(), chunkSize,
                         aggregatedProgress, checksumAlgorithm)
                         .map(finalOffset -> new IndexedUrl(range.index(), created.url())));
+    }
+
+    /** Creates an upload without sending any of its bytes, so the server cannot have any. */
+    private Uni<TusUpload> createEmpty(TusCreateOptions createOptions, Consumer<TusUpload> onCreated) {
+        return this.<TusUpload> whenAllowed(() -> protocol.create(createOptions)).invoke(created -> {
+            if (created.offset() != 0) {
+                throw new TusProtocolException(
+                        "Server answered Upload-Offset " + created.offset() + " for an upload without any bytes");
+            }
+            notify("onCreated", onCreated, created);
+        });
     }
 
     /**
@@ -520,11 +540,12 @@ public class TusClient implements AutoCloseable {
                     long start = cursor.get();
                     return sendChunk(upload, source, start, to, chunkSize, checksumAlgorithm)
                             .invoke(newOffset -> {
-                                if (newOffset <= start) {
-                                    // A server that acknowledges a chunk without advancing would
-                                    // otherwise spin this loop forever re-sending the same bytes.
-                                    throw new TusProtocolException("Server did not advance Upload-Offset past "
-                                            + start + " (answered " + newOffset + ")");
+                                // An offset that does not advance would make this loop send the same
+                                // bytes for ever. One beyond the chunk would make it skip bytes.
+                                long end = Math.min(start + chunkSize, to);
+                                if (newOffset <= start || newOffset > end) {
+                                    throw new TusProtocolException("Server answered Upload-Offset " + newOffset
+                                            + " to the bytes from " + start + " to " + end);
                                 }
                                 cursor.set(newOffset);
                                 reportProgress(onProgress, newOffset, to);
@@ -721,8 +742,14 @@ public class TusClient implements AutoCloseable {
                         .recoverWithUni(headFailure -> retryFromOffset(upload, source, to, chunkSize, onProgress,
                                 confirmedOffset, attempt, headFailure, checksumAlgorithm)))
                 .invoke(offset -> {
-                    // The PATCH whose answer was lost may have been stored, up to the last byte.
+                    if (offset < 0 || offset > to) {
+                        throw new TusProtocolException("Server answered Upload-Offset " + offset + " for an upload of "
+                                + to + " bytes");
+                    }
+                    // The PATCH whose answer was lost may have been stored, in part or up to the last
+                    // byte. That is progress too, so the failures before it no longer count.
                     if (offset > confirmedOffset.getAndSet(offset)) {
+                        attempt.set(0);
                         reportProgress(onProgress, offset, to);
                     }
                 })
@@ -785,17 +812,19 @@ public class TusClient implements AutoCloseable {
                 || !(failure instanceof TusClientException);
     }
 
-    private void reportProgress(Consumer<TusUploadProgress> onProgress, long bytesSent, long total) {
-        if (onProgress == null) {
+    private static void reportProgress(Consumer<TusUploadProgress> onProgress, long bytesSent, long total) {
+        notify("onProgress", onProgress, new TusUploadProgress(bytesSent, total));
+    }
+
+    /** Runs a callback of the application. One that throws must not break the upload, nor vanish silently. */
+    private static <T> void notify(String name, Consumer<T> callback, T value) {
+        if (callback == null) {
             return;
         }
         try {
-            onProgress.accept(new TusUploadProgress(bytesSent, total));
+            callback.accept(value);
         } catch (RuntimeException e) {
-            // A misbehaving progress callback must not break the upload itself, but it shouldn't
-            // vanish silently either.
-            LOG.debugf(e, "TusUploadRequest onProgress callback threw for bytesSent=%d, totalBytes=%d",
-                    bytesSent, total);
+            LOG.debugf(e, "The %s callback of an upload failed for %s", name, value);
         }
     }
 

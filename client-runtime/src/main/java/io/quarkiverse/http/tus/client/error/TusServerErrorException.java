@@ -1,14 +1,9 @@
 package io.quarkiverse.http.tus.client.error;
 
+/** The server failed to handle the request (status 500 or higher). */
 public class TusServerErrorException extends TusClientException {
-    private final int status;
 
     public TusServerErrorException(String message, int status) {
-        super(message);
-        this.status = status;
-    }
-
-    public int status() {
-        return status;
+        super(message, status);
     }
 }

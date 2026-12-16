@@ -99,6 +99,8 @@ class TusClientTest {
 
     @Test
     void aFailedCapabilitiesFetchDoesNotPoisonEveryLaterUpload() {
+        client.close();
+        client = TusClient.create(vertx, TusClientOptions.builder(server.url()).maxRetries(0).build());
         // options().memoize().indefinitely() replays whatever the FIRST call produced, forever --
         // including a failure. A transient OPTIONS failure (server hiccup, cold start) must not
         // wedge the client for its whole lifetime: the next upload should retry the fetch, not

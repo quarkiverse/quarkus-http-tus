@@ -9,7 +9,7 @@ public class TusRateLimitedException extends TusClientException {
     private final Duration retryAfter;
 
     public TusRateLimitedException(String message, Duration retryAfter) {
-        super(message);
+        super(message, 429);
         this.retryAfter = retryAfter;
     }
 

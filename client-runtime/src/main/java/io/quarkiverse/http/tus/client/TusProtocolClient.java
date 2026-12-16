@@ -13,9 +13,11 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jboss.logging.Logger;
 
+import io.quarkiverse.http.tus.client.error.TusClientException;
 import io.quarkiverse.http.tus.client.error.TusProtocolException;
 import io.quarkiverse.http.tus.client.error.TusRateLimitedException;
 import io.quarkiverse.http.tus.client.model.TusServerCapabilities;
@@ -25,8 +27,10 @@ import io.smallrye.mutiny.TimeoutException;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
+import io.vertx.core.Promise;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
@@ -36,13 +40,21 @@ import io.vertx.mutiny.core.http.HttpClient;
 import io.vertx.mutiny.core.http.HttpClientResponse;
 
 /**
- * Speaks the base TUS protocol plus the creation and creation-with-upload extensions over HTTP.
+ * Sends single TUS requests: each method is one request of the protocol, without retries. Most
+ * applications use {@link TusClient}, which does whole uploads.
+ * <p>
+ * A method sends its request each time that its {@code Uni} is subscribed to. The {@code Uni} fails
+ * with a {@link TusClientException} if the server's answer is not a success, and with the exception of
+ * the HTTP client if there is no answer.
  */
 public class TusProtocolClient implements AutoCloseable {
 
     private static final Logger LOG = Logger.getLogger(TusProtocolClient.class);
 
     private static final String TUS_RESUMABLE = "1.0.0";
+
+    /** The protocol puts nothing in response bodies, so a longer one is cut off. */
+    private static final int MAX_RESPONSE_BODY = 64 * 1024;
 
     private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
 
@@ -52,7 +64,7 @@ public class TusProtocolClient implements AutoCloseable {
     public TusProtocolClient(io.vertx.core.Vertx vertx, TusTarget target) {
         this.target = target;
         HttpClientOptions options = new HttpClientOptions();
-        target.connectTimeout().ifPresent(d -> options.setConnectTimeout((int) d.toMillis()));
+        target.connectTimeout().ifPresent(d -> options.setConnectTimeout((int) Math.min(d.toMillis(), Integer.MAX_VALUE)));
         target.idleTimeout().ifPresent(d -> options.setIdleTimeoutUnit(TimeUnit.MILLISECONDS)
                 .setIdleTimeout((int) Math.min(d.toMillis(), Integer.MAX_VALUE)));
         PoolOptions poolOptions = new PoolOptions().setHttp1MaxSize(target.maxPoolSize());
@@ -61,12 +73,14 @@ public class TusProtocolClient implements AutoCloseable {
         this.httpClient = Vertx.newInstance(vertx).createHttpClient(options, poolOptions);
     }
 
+    /** Asks for the versions, the extensions and the limits of the server. */
     public Uni<TusServerCapabilities> options() {
         // The spec allows a 200 or a 204 for OPTIONS; tusd answers 200, this project's server 204.
         return request(HttpMethod.OPTIONS, target.url(), MultiMap.caseInsensitiveMultiMap(), null, -1, Set.of(200, 204))
                 .map(this::toCapabilities);
     }
 
+    /** Creates an upload, and sends its first bytes if the options have a body. */
     public Uni<TusUpload> create(TusCreateOptions opts) {
         MultiMap headers = MultiMap.caseInsensitiveMultiMap();
         if (opts.length().isPresent()) {
@@ -93,11 +107,19 @@ public class TusProtocolClient implements AutoCloseable {
                 .map(resp -> toUpload(resp, declaredLength));
     }
 
+    /** Asks how many bytes of the upload the server has. */
     public Uni<Long> offset(String uploadUrl) {
-        return request(HttpMethod.HEAD, uploadUrl, MultiMap.caseInsensitiveMultiMap(), null, -1, Set.of(200))
+        return request(HttpMethod.HEAD, uploadUrl, MultiMap.caseInsensitiveMultiMap(), null, -1, Set.of(200, 204))
                 .map(this::readUploadOffset);
     }
 
+    /**
+     * Sends bytes to append to the upload.
+     *
+     * @param offset the number of bytes that the server already has
+     * @param data the bytes, or null to send none
+     * @return the number of bytes that the server has now
+     */
     public Uni<Long> patch(String uploadUrl, long offset, Multi<io.vertx.core.buffer.Buffer> data, TusPatchOptions opts) {
         MultiMap headers = MultiMap.caseInsensitiveMultiMap();
         headers.set("Content-Type", "application/offset+octet-stream");
@@ -116,11 +138,18 @@ public class TusProtocolClient implements AutoCloseable {
                 .map(this::readUploadOffset);
     }
 
+    /** Deletes the upload from the server. */
     public Uni<Void> terminate(String uploadUrl) {
         return request(HttpMethod.DELETE, uploadUrl, MultiMap.caseInsensitiveMultiMap(), null, -1, Set.of(204))
                 .replaceWithVoid();
     }
 
+    /**
+     * Creates an upload from the bytes of partial uploads, which the server then removes.
+     *
+     * @param partialUrls the partial uploads, in the order of their bytes
+     * @param opts only the metadata is used
+     */
     public Uni<TusUpload> concatenate(List<String> partialUrls, TusCreateOptions opts) {
         MultiMap headers = MultiMap.caseInsensitiveMultiMap();
         headers.set("Upload-Concat", "final;" + String.join(" ", partialUrls));
@@ -179,9 +208,17 @@ public class TusProtocolClient implements AutoCloseable {
             target.requestTimeout().ifPresent(d -> options.setTimeout(d.toMillis()));
 
             MultiMap requestHeaders = MultiMap.caseInsensitiveMultiMap().addAll(headers);
-            requestHeaders.set("Tus-Resumable", TUS_RESUMABLE);
+            if (method != HttpMethod.OPTIONS) {
+                requestHeaders.set("Tus-Resumable", TUS_RESUMABLE);
+            }
             target.customizer().filter(c -> c.appliesToOtherOrigins() || sameOrigin(target.url(), url))
                     .ifPresent(c -> c.customize(method.name(), url, requestHeaders));
+            requireValid(requestHeaders);
+            // An empty Multi completes while it is being subscribed to, before Vert.x expects it.
+            boolean hasBody = body != null && bodyLength != 0;
+            if (!hasBody && (method == HttpMethod.POST || method == HttpMethod.PATCH)) {
+                requestHeaders.set("Content-Length", "0");
+            }
 
             Exchange exchange = new Exchange();
             // Not the Mutiny variant: cancelling that does not give back a connection which the pool
@@ -191,7 +228,8 @@ public class TusProtocolClient implements AutoCloseable {
                     .map(io.vertx.mutiny.core.http.HttpClientRequest::newInstance)
                     .invoke(req -> requestHeaders.forEach(entry -> req.putHeader(entry.getKey(), entry.getValue())))
                     .flatMap(req -> {
-                        if (body == null) {
+                        exchange.sending();
+                        if (!hasBody) {
                             return req.send();
                         }
                         if (bodyLength >= 0) {
@@ -201,7 +239,7 @@ public class TusProtocolClient implements AutoCloseable {
                         }
                         return req.send(exchange.track(body)).onFailure().transform(exchange::cause);
                     })
-                    .flatMap(resp -> resp.body().map(ignored -> resp))
+                    .flatMap(exchange::discardBody)
                     .onTermination().invoke(exchange::terminated)
                     .flatMap(resp -> {
                         if (expectedStatuses.contains(resp.statusCode())) {
@@ -218,6 +256,22 @@ public class TusProtocolClient implements AutoCloseable {
     }
 
     /**
+     * Fails before a connection is opened if HTTP does not allow a header. The HTTP client would
+     * find that out later, and its message has the value, which may be a credential.
+     */
+    private static void requireValid(MultiMap headers) {
+        MultiMap validating = HttpHeaders.headers();
+        headers.forEach(header -> {
+            try {
+                validating.add(header.getKey(), header.getValue());
+            } catch (IllegalArgumentException e) {
+                throw new TusClientException("The name or the value of the request header '"
+                        + header.getKey().replaceAll("[^!-~]", "?") + "' has characters that HTTP does not allow");
+            }
+        });
+    }
+
+    /**
      * What must be released when a request ends early: the source of its body, which the Vert.x pipe
      * never cancels, and its connection, which is of no use to another request once this one is cut off.
      */
@@ -227,6 +281,7 @@ public class TusProtocolClient implements AutoCloseable {
         private Flow.Subscription bodySubscription;
         private Throwable bodyFailure;
         private boolean bodyPending;
+        private boolean sending;
         private boolean terminated;
 
         synchronized void opened(HttpClientRequest request) {
@@ -234,6 +289,23 @@ public class TusProtocolClient implements AutoCloseable {
             if (terminated) {
                 request.reset();
             }
+        }
+
+        synchronized void sending() {
+            sending = true;
+        }
+
+        /** Waits for the end of the response, which makes the connection available again. */
+        Uni<HttpClientResponse> discardBody(HttpClientResponse response) {
+            Promise<Void> end = Promise.promise();
+            AtomicInteger received = new AtomicInteger();
+            response.getDelegate().handler(buffer -> {
+                if (received.addAndGet(buffer.length()) > MAX_RESPONSE_BODY && end.tryComplete()) {
+                    cutOff(null);
+                }
+            });
+            response.getDelegate().end().onComplete(v -> end.tryComplete(), end::tryFail);
+            return Uni.createFrom().completionStage(end.future().toCompletionStage()).replaceWith(response);
         }
 
         Multi<io.vertx.core.buffer.Buffer> track(Multi<io.vertx.core.buffer.Buffer> body) {
@@ -273,15 +345,17 @@ public class TusProtocolClient implements AutoCloseable {
         void terminated(Object response, Throwable failure, boolean cancelled) {
             Flow.Subscription unfinishedBody;
             HttpClientRequest openRequest;
+            boolean unsent;
             synchronized (this) {
                 terminated = true;
+                unsent = !sending;
                 unfinishedBody = bodyPending ? bodySubscription : null;
                 openRequest = request;
             }
             if (unfinishedBody != null) {
                 unfinishedBody.cancel();
                 cutOff(failure);
-            } else if (cancelled && openRequest != null) {
+            } else if ((cancelled || unsent) && openRequest != null) {
                 openRequest.reset();
             }
         }
@@ -321,8 +395,13 @@ public class TusProtocolClient implements AutoCloseable {
     static boolean sameOrigin(String first, String second) {
         URI a = URI.create(first);
         URI b = URI.create(second);
+        if (a.getHost() == null || b.getHost() == null) {
+            // Java does not parse every host name that DNS allows, for example one with an underscore.
+            return a.getScheme().equalsIgnoreCase(b.getScheme()) && a.getRawAuthority() != null
+                    && a.getRawAuthority().equalsIgnoreCase(b.getRawAuthority());
+        }
         return a.getScheme().equalsIgnoreCase(b.getScheme())
-                && String.valueOf(a.getHost()).equalsIgnoreCase(String.valueOf(b.getHost()))
+                && a.getHost().equalsIgnoreCase(b.getHost())
                 && port(a) == port(b);
     }
 

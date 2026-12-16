@@ -8,6 +8,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.function.Consumer;
 
+import io.quarkiverse.http.tus.client.model.TusUpload;
 import io.quarkiverse.http.tus.client.model.TusUploadProgress;
 import io.quarkiverse.http.tus.client.source.UploadSource;
 
@@ -23,6 +24,7 @@ public final class TusUploadRequest {
     private final String checksumAlgorithm;
     private final Integer parallelism;
     private final Consumer<TusUploadProgress> onProgress;
+    private final Consumer<TusUpload> onCreated;
 
     private TusUploadRequest(Builder builder) {
         this.source = builder.source;
@@ -36,6 +38,7 @@ public final class TusUploadRequest {
                 ? null
                 : (Integer) TusClientOptions.atLeast(1, builder.parallelism, "parallelism");
         this.onProgress = builder.onProgress;
+        this.onCreated = builder.onCreated;
     }
 
     public static Builder builder(UploadSource source) {
@@ -66,6 +69,10 @@ public final class TusUploadRequest {
         return Optional.ofNullable(onProgress);
     }
 
+    public Optional<Consumer<TusUpload>> onCreated() {
+        return Optional.ofNullable(onCreated);
+    }
+
     public static final class Builder {
         private final UploadSource source;
         private Map<String, String> metadata = Map.of();
@@ -73,6 +80,7 @@ public final class TusUploadRequest {
         private String checksumAlgorithm;
         private Integer parallelism;
         private Consumer<TusUploadProgress> onProgress;
+        private Consumer<TusUpload> onCreated;
 
         private Builder(UploadSource source) {
             this.source = source;
@@ -98,6 +106,24 @@ public final class TusUploadRequest {
             return this;
         }
 
+        /**
+         * Called with each upload that the client creates on the server, before its first byte is
+         * sent. Keep the URL to delete the upload with {@link TusProtocolClient#terminate} if the
+         * transfer fails or is cancelled.
+         * <p>
+         * A parallel upload creates one upload for each part and then the final one, so the callback
+         * runs several times, possibly at the same time on different threads. It must not block. If it
+         * throws, the upload goes on.
+         */
+        public Builder onCreated(Consumer<TusUpload> onCreated) {
+            this.onCreated = onCreated;
+            return this;
+        }
+
+        /**
+         * Called each time that the server has stored more bytes. It must not block. If it throws, the
+         * upload goes on.
+         */
         public Builder onProgress(Consumer<TusUploadProgress> onProgress) {
             this.onProgress = onProgress;
             return this;

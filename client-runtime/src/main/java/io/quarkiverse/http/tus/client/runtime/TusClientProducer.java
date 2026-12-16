@@ -62,7 +62,7 @@ public class TusClientProducer {
      */
     void validateConfig(@Observes StartupEvent event, TusClientRuntimeConfig config) {
         try {
-            options("http://localhost", config).build();
+            options(config.url().orElse("http://localhost"), config).build();
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid quarkus.http-tus.client configuration: " + e.getMessage(), e);
         }
