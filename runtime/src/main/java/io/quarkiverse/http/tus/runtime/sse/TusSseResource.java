@@ -76,13 +76,21 @@ public class TusSseResource {
                     if (info == null || authorizer.isDenied(info, currentUserId)) {
                         throw new NotFoundException();
                     }
-                    openStream(uploadId, info, eventSink);
+                    openStream(uploadId, eventSink);
                 })
+                // Again, now that the sink is registered: an upload that ended before that sends no
+                // event any more, so nothing else would end this stream.
+                .chain(() -> uploadStore.findUploadInfo(uploadId)
+                        .ifNoItem().after(STORE_TIMEOUT).fail()
+                        .emitOn(command -> requestContext.runOnContext(v -> command.run()))
+                        .invoke(found -> endIfOver(uploadId, found.orElse(null)))
+                        .onFailure().invoke(e -> LOG.debugf(e, "Upload %s: cannot tell whether it has ended", uploadId))
+                        .onFailure().recoverWithNull())
                 .replaceWithVoid();
     }
 
-    private void openStream(String uploadId, UploadInfo info, SseEventSink eventSink) {
-        LOG.infof("SSE connection opened for upload: %s", uploadId);
+    private void openStream(String uploadId, SseEventSink eventSink) {
+        LOG.debugf("Upload %s: a client opened the events stream", uploadId);
 
         sseService.registerForUpload(uploadId, eventSink);
 
@@ -92,12 +100,15 @@ public class TusSseResource {
                     .data("{\"uploadId\": \"" + uploadId + "\"}")
                     .build());
         } catch (Exception e) {
-            LOG.debugf("Error sending initial SSE event for upload %s: %s", uploadId, e.getMessage());
+            LOG.debugf("Upload %s: cannot send to the events stream: %s", uploadId, e.getMessage());
             sseService.unregisterUpload(uploadId);
-            return;
         }
-        // The completion event has already been sent, so nothing else would end this stream.
-        if (!info.isFinalConcat() && info.getOffset() == info.getEntityLength()) {
+    }
+
+    private void endIfOver(String uploadId, UploadInfo info) {
+        if (info == null) {
+            sseService.onUploadDiscarded(uploadId);
+        } else if (!info.isFinalConcat() && info.getOffset() == info.getEntityLength()) {
             sseService.uploadAlreadyComplete(uploadId, info.getEntityLength());
         }
     }

@@ -3,6 +3,7 @@ package io.quarkiverse.http.tus.runtime;
 import static jakarta.ws.rs.core.Response.Status.*;
 
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -11,7 +12,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -94,8 +94,18 @@ public class TusUploadResource {
                 .header("Tus-Version", TUS_VERSION)
                 .header("Tus-Max-Size", tusRuntimeConfig.maxSize().asLongValue())
                 .header("Tus-Extension", String.join(",", tusRuntimeConfig.extensions()))
-                .header("Tus-Checksum-Algorithm", String.join(",", tusRuntimeConfig.checksumAlgorithms()))
+                .header("Tus-Checksum-Algorithm", supports(TusExtensions.CHECKSUM)
+                        ? String.join(",", tusRuntimeConfig.checksumAlgorithms())
+                        : null)
                 .build();
+    }
+
+    private boolean supports(String extension) {
+        return tusRuntimeConfig.extensions().contains(extension);
+    }
+
+    private Duration expiration() {
+        return supports(TusExtensions.EXPIRATION) ? tusRuntimeConfig.expiration() : Duration.ZERO;
     }
 
     // ---------- HEAD: upload status ----------
@@ -139,7 +149,7 @@ public class TusUploadResource {
             // Auto-finalize an unfinished concatenation once every partial is complete.
             return detached(concatenator.finalizeIfReady(uploadID, info))
                     .onFailure().recoverWithItem(e -> {
-                        LOG.errorf(e, "Failed to finalize concatenation %s during HEAD", uploadID);
+                        LOG.errorf(e, "Failed to concatenate into upload %s", uploadID);
                         return false;
                     })
                     .chain(finalized -> uploadStore.findUploadInfo(uploadID))
@@ -196,31 +206,40 @@ public class TusUploadResource {
             @HeaderParam("Content-Length") Long contentLength,
             @Context SecurityContext securityContext,
             @Context RoutingContext routingContext) {
-        AtomicReference<ChunkStream> stream = new AtomicReference<>();
         Uni<Response> result;
         try {
             result = doPost(tusResumable, uploadLength, uploadConcat, uploadMetadata, uploadDeferLength,
-                    uploadChecksum, contentLength, securityContext, routingContext, stream);
+                    uploadChecksum, contentLength, securityContext, routingContext);
         } catch (RuntimeException e) {
             result = Uni.createFrom().failure(e);
         }
         return result
                 .onFailure().recoverWithItem(e -> {
-                    LOG.error("Error while creating upload", e);
+                    LOG.error("Failed to create an upload", e);
                     return tus(INTERNAL_SERVER_ERROR).entity("Internal server error").build();
                 })
-                .eventually(() -> discardUnreadBody(routingContext, contentLength, stream.get()));
+                .eventually(() -> UnreadBody.discard(routingContext, contentLength,
+                        tusRuntimeConfig.maxChunkSize().asLongValue()));
     }
 
     private Uni<Response> doPost(String tusResumable, Long uploadLength, String uploadConcat,
             String uploadMetadata, Integer uploadDeferLength, String uploadChecksum, Long contentLength,
-            SecurityContext securityContext, RoutingContext routingContext,
-            AtomicReference<ChunkStream> stream) {
+            SecurityContext securityContext, RoutingContext routingContext) {
         if (tusResumable == null || !tusResumable.equals(TUS_VERSION)) {
             return Uni.createFrom().item(Response.status(412)
                     .header("Tus-Version", TUS_VERSION)
                     .entity("Tus-Resumable header is required and must be " + TUS_VERSION)
                     .build());
+        }
+
+        if (!supports(TusExtensions.CREATION)) {
+            return Uni.createFrom().item(tus(METHOD_NOT_ALLOWED).header("Allow", "OPTIONS").build());
+        }
+        if (uploadConcat != null && !supports(TusExtensions.CONCATENATION)) {
+            return Uni.createFrom().item(notSupported(TusExtensions.CONCATENATION));
+        }
+        if (uploadDeferLength != null && !supports(TusExtensions.CREATION_DEFER_LENGTH)) {
+            return Uni.createFrom().item(notSupported(TusExtensions.CREATION_DEFER_LENGTH));
         }
 
         String concatHeader = uploadConcat == null ? "" : uploadConcat;
@@ -242,7 +261,10 @@ public class TusUploadResource {
         }
 
         long uploadSize = isDeferredLength ? -1 : uploadLength;
-        if (!isDeferredLength && (uploadSize < 0 || uploadSize > tusRuntimeConfig.maxSize().asLongValue())) {
+        if (!isDeferredLength && uploadSize < 0) {
+            return Uni.createFrom().item(tus(BAD_REQUEST).entity("Upload-Length must be non-negative").build());
+        }
+        if (!isDeferredLength && uploadSize > tusRuntimeConfig.maxSize().asLongValue()) {
             return Uni.createFrom().item(tus(REQUEST_ENTITY_TOO_LARGE).build());
         }
 
@@ -252,7 +274,7 @@ public class TusUploadResource {
         }
 
         UploadInfo info = UploadRecords.newUpload(uploadSize, uploadMetadata, isPartial, isDeferredLength,
-                currentUserId, tusRuntimeConfig.expiration());
+                currentUserId, expiration());
         final long size = uploadSize;
         final boolean deferred = isDeferredLength;
         final boolean partial = isPartial;
@@ -260,13 +282,13 @@ public class TusUploadResource {
         // Detached: a client that goes away while its upload is being created must not leave half of it.
         return detached(uploadStore.createUpload(info)
                 .onFailure().recoverWithUni(e -> {
-                    LOG.error("Store failed to create upload", e);
+                    LOG.error("The upload store failed to create an upload", e);
                     return Uni.createFrom().nullItem();
                 })
                 .chain(uploadId -> uploadId == null
                         ? Uni.createFrom().item(tus(INTERNAL_SERVER_ERROR).build())
                         : afterCreate(uploadId, info, size, deferred, partial, uploadMetadata,
-                                checksum, contentLength, routingContext, stream)));
+                                checksum, contentLength, routingContext)));
     }
 
     /**
@@ -276,17 +298,16 @@ public class TusUploadResource {
      */
     private Uni<Response> afterCreate(String uploadId, UploadInfo info, long uploadSize, boolean isDeferredLength,
             boolean isPartial, String uploadMetadata, BodyChecksum checksum, Long contentLength,
-            RoutingContext routingContext, AtomicReference<ChunkStream> stream) {
+            RoutingContext routingContext) {
         return Uni.createFrom().voidItem()
                 .emitOn(Infrastructure.getDefaultWorkerPool())
                 .chain(() -> announceAndWrite(uploadId, info, uploadSize, isDeferredLength, isPartial,
-                        uploadMetadata, checksum, contentLength, routingContext, stream));
+                        uploadMetadata, checksum, contentLength, routingContext));
     }
 
     private Uni<Response> announceAndWrite(String uploadId, UploadInfo info, long uploadSize,
             boolean isDeferredLength, boolean isPartial, String uploadMetadata,
-            BodyChecksum checksum, Long contentLength, RoutingContext routingContext,
-            AtomicReference<ChunkStream> stream) {
+            BodyChecksum checksum, Long contentLength, RoutingContext routingContext) {
         events.uploadCreated(uploadId, uploadSize, isDeferredLength, isPartial, uploadMetadata,
                 info.getUploaderId());
 
@@ -308,7 +329,7 @@ public class TusUploadResource {
                         || (TusUtils.isMultiplexed(routingContext.request().version())
                                 && contentType != null && contentType.startsWith(OFFSET_OCTET_STREAM));
 
-        if (!hasBody) {
+        if (!hasBody || !supports(TusExtensions.CREATION_WITH_UPLOAD)) {
             return Uni.createFrom().item(createdResponse(location, expires, isDeferredLength, null));
         }
 
@@ -333,7 +354,8 @@ public class TusUploadResource {
             }
             UploadLock lock = acquired.get();
             return writer.write(lock, info, 0, routingContext, checksum.expected(), checksum.digest(), contentLength,
-                    stream)
+                    // The client does not know the upload yet, so it cannot resume.
+                    false)
                     .onItem().transform(newOffset -> createdResponse(location, expires, isDeferredLength, newOffset))
                     .onFailure(ChunkLimitExceededException.class)
                     .recoverWithItem(e -> tus(REQUEST_ENTITY_TOO_LARGE).entity(e.getMessage()).build())
@@ -439,12 +461,16 @@ public class TusUploadResource {
                                 .entity("Concatenated upload would exceed the maximum size").build());
                     }
 
+                    if (!allPartialsComplete && !supports(TusExtensions.CONCATENATION_UNFINISHED)) {
+                        return Uni.createFrom().item(notSupported(TusExtensions.CONCATENATION_UNFINISHED));
+                    }
+
                     UploadInfo finalInfo = UploadRecords.newFinalConcat(totalLength, uploadMetadata, currentUserId,
-                            List.of(ids), uploadConcatHeader, tusRuntimeConfig.expiration());
+                            List.of(ids), uploadConcatHeader, expiration());
                     final boolean ready = allPartialsComplete;
                     return detached(uploadStore.createUpload(finalInfo)
                             .onFailure().recoverWithUni(e -> {
-                                LOG.error("Store failed to create final upload", e);
+                                LOG.error("The upload store failed to create a final upload", e);
                                 return Uni.createFrom().nullItem();
                             })
                             .chain(finalId -> {
@@ -459,7 +485,7 @@ public class TusUploadResource {
                                 return concatenator.finalizeIfReady(finalId, finalInfo)
                                         .replaceWith(created)
                                         .onFailure().recoverWithUni(e -> {
-                                            LOG.errorf(e, "Failed to concatenate into %s", finalId);
+                                            LOG.errorf(e, "Failed to concatenate into upload %s", finalId);
                                             return discard(finalId).replaceWith(() -> tus(INTERNAL_SERVER_ERROR)
                                                     .entity("Failed to merge partial uploads").build());
                                         });
@@ -488,25 +514,25 @@ public class TusUploadResource {
             @HeaderParam("Upload-Length") Long uploadLength,
             @Context RoutingContext routingContext,
             @Context SecurityContext securityContext) {
-        AtomicReference<ChunkStream> stream = new AtomicReference<>();
         Uni<Response> result;
         try {
             result = doPatch(uploadID, tusResumable, uploadOffset, contentLength, uploadChecksum, uploadLength,
-                    routingContext, securityContext, stream);
+                    routingContext, securityContext);
         } catch (RuntimeException e) {
             result = Uni.createFrom().failure(e);
         }
         return result
                 .onFailure().recoverWithItem(e -> {
-                    LOG.error("Error while patching upload " + uploadID, e);
+                    LOG.errorf(e, "Failed to handle a PATCH on upload %s", uploadID);
                     return tus(INTERNAL_SERVER_ERROR).entity("Internal server error").build();
                 })
-                .eventually(() -> discardUnreadBody(routingContext, contentLength, stream.get()));
+                .eventually(() -> UnreadBody.discard(routingContext, contentLength,
+                        tusRuntimeConfig.maxChunkSize().asLongValue()));
     }
 
     private Uni<Response> doPatch(String uploadID, String tusResumable, Long uploadOffset, Long contentLength,
             String uploadChecksum, Long uploadLength, RoutingContext routingContext,
-            SecurityContext securityContext, AtomicReference<ChunkStream> stream) {
+            SecurityContext securityContext) {
         if (tusResumable == null || !tusResumable.equals(TUS_VERSION)) {
             return Uni.createFrom().item(Response.status(412)
                     .header("Tus-Version", TUS_VERSION)
@@ -567,7 +593,7 @@ public class TusUploadResource {
                 // the second silently overwriting the first.
                 UploadLock lock = acquired.get();
                 return patchUnderLockValidated(lock, offset, contentLength, uploadLength,
-                        checksum.expected(), checksum.digest(), routingContext, stream)
+                        checksum.expected(), checksum.digest(), routingContext)
                         .eventually(() -> uploadStore.releaseLock(lock));
             }));
         });
@@ -580,8 +606,7 @@ public class TusUploadResource {
      */
     private Uni<Response> patchUnderLockValidated(UploadLock lock, long uploadOffset, Long contentLength,
             Long uploadLength, ChecksumInfo checksumInfo,
-            MessageDigest digest, RoutingContext routingContext,
-            AtomicReference<ChunkStream> stream) {
+            MessageDigest digest, RoutingContext routingContext) {
         String uploadID = lock.uploadId();
         return uploadStore.findUploadInfo(uploadID).chain(lockedInfoOpt -> {
             if (lockedInfoOpt.isEmpty()) {
@@ -635,7 +660,7 @@ public class TusUploadResource {
             Uni<UploadInfo> current = declaresLength ? declareLength(lock, info, uploadLength)
                     : Uni.createFrom().item(info);
             return current.chain(record -> patchUnderLock(lock, record, uploadOffset, routingContext,
-                    checksumInfo, digest, contentLength, stream))
+                    checksumInfo, digest, contentLength))
                     .plug(u -> recoverWriteFailures(u, uploadID));
         });
     }
@@ -656,7 +681,7 @@ public class TusUploadResource {
                 .emitOn(Infrastructure.getDefaultWorkerPool())
                 .invoke(() -> {
                     events.lengthKnown(uploadID, uploadLength, declared.getOffset());
-                    LOG.infof("Set deferred length for upload %s to %d", uploadID, uploadLength);
+                    LOG.debugf("Upload %s: the client declared a length of %d", uploadID, uploadLength);
                     // The declaring PATCH itself may carry no data (data-first, declare-last):
                     // all the bytes already landed while the length was still deferred, so the
                     // offset already equals the length being declared here and nothing downstream
@@ -675,8 +700,7 @@ public class TusUploadResource {
      */
     private Uni<Response> patchUnderLock(UploadLock lock, UploadInfo info, long uploadOffset,
             RoutingContext routingContext, ChecksumInfo checksumInfo,
-            MessageDigest digest, Long contentLength,
-            AtomicReference<ChunkStream> stream) {
+            MessageDigest digest, Long contentLength) {
         String uploadID = lock.uploadId();
         final String expires = expiresHeader(info);
         final long entityLength = info.getEntityLength();
@@ -685,7 +709,7 @@ public class TusUploadResource {
         Uni<Long> write = contentLength != null && contentLength == 0
                 ? writer.writeNothing(uploadID, uploadOffset, entityLength)
                 : writer.write(lock, info, uploadOffset, routingContext, checksumInfo, digest,
-                        contentLength, stream);
+                        contentLength, true);
 
         return write
                 .onItem().transform(newOffset -> {
@@ -715,17 +739,17 @@ public class TusUploadResource {
         return write
                 .onFailure(OffsetMismatchException.class).recoverWithItem(e -> {
                     long expected = ((OffsetMismatchException) e).getExpectedOffset();
-                    LOG.warnf("Rejected write to upload %s at stale offset: %s", uploadID, e.getMessage());
+                    LOG.debugf("Upload %s: refused a chunk at a stale offset: %s", uploadID, e.getMessage());
                     return tus(CONFLICT)
                             .header("Upload-Offset", String.valueOf(expected))
                             .entity("Upload offset mismatch").build();
                 })
                 .onFailure(UploadLockLostException.class).recoverWithItem(e -> {
-                    LOG.warnf("Upload %s: another request took the lock over, this chunk is discarded", uploadID);
+                    LOG.debugf("Upload %s: another request took the lock over, this chunk is discarded", uploadID);
                     return tus(423).entity("Upload is currently being processed").build();
                 })
                 .onFailure(ChecksumMismatch.class).recoverWithItem(e -> {
-                    LOG.warnf("Checksum mismatch for upload %s", uploadID);
+                    LOG.debugf("Upload %s: the checksum of a chunk does not match", uploadID);
                     return tus(460).entity("Checksum mismatch").build();
                 })
                 .onFailure(ChunkLimitExceededException.class).recoverWithItem(e -> {
@@ -741,7 +765,7 @@ public class TusUploadResource {
                 })
                 .onFailure(UploadNotFoundException.class).recoverWithItem(e -> tus(NOT_FOUND).build())
                 .onFailure().recoverWithItem(e -> {
-                    LOG.error("Error while writing to upload " + uploadID, e);
+                    LOG.errorf(e, "Failed to write to upload %s", uploadID);
                     return tus(INTERNAL_SERVER_ERROR).entity("Internal server error").build();
                 });
     }
@@ -752,34 +776,6 @@ public class TusUploadResource {
         } catch (ArithmeticException e) {
             return false;
         }
-    }
-
-    /**
-     * A request answered without its body having been read leaves that body paused in Vert.x,
-     * and Vert.x does not drain it — a keep-alive connection would stall on the next request.
-     * Small rejected bodies are read and dropped; one larger than a chunk is not worth reading.
-     * On HTTP/1.x the connection is then closed after the response. HTTP/2 and HTTP/3 carry other
-     * requests on the same connection, so there only the request's stream is reset.
-     */
-    private void discardUnreadBody(RoutingContext routingContext, Long contentLength, ChunkStream stream) {
-        if (stream != null && stream.subscribed()) {
-            return;
-        }
-        io.vertx.core.http.HttpServerRequest request = routingContext.request();
-        if (request.isEnded()) {
-            return;
-        }
-        if (contentLength != null && contentLength > tusRuntimeConfig.maxChunkSize().asLongValue()) {
-            if (TusUtils.isMultiplexed(request.version())) {
-                // A reset with no error after a complete response tells the client to stop sending (RFC 9113, 8.1).
-                routingContext.response().endHandler(v -> routingContext.response().reset());
-            } else {
-                routingContext.response().endHandler(v -> request.connection().close());
-            }
-            return;
-        }
-        request.handler(null);
-        request.resume();
     }
 
     // ---------- DELETE: termination extension ----------
@@ -796,6 +792,10 @@ public class TusUploadResource {
             return Uni.createFrom().item(Response.status(412)
                     .header("Tus-Version", TUS_VERSION)
                     .build());
+        }
+
+        if (!supports(TusExtensions.TERMINATION)) {
+            return Uni.createFrom().item(tus(METHOD_NOT_ALLOWED).header("Allow", "HEAD, PATCH").build());
         }
 
         if (!TusUtils.isValidUploadId(uploadID)) {
@@ -816,7 +816,7 @@ public class TusUploadResource {
                         if (outcome == Discard.ABSENT) {
                             return tus(NOT_FOUND).build();
                         }
-                        LOG.infof("UploadID %s deleted", uploadID);
+                        LOG.debugf("Upload %s: terminated by the client", uploadID);
                         return tus(NO_CONTENT).build();
                     });
         });
@@ -857,6 +857,10 @@ public class TusUploadResource {
                     .map(removed -> removed ? Discard.REMOVED : Discard.ABSENT)
                     .onFailure(UploadLockLostException.class).recoverWithItem(Discard.LOCKED);
         });
+    }
+
+    private Response notSupported(String extension) {
+        return tus(BAD_REQUEST).entity("The server does not support the " + extension + " extension").build();
     }
 
     private Response.ResponseBuilder tus(Response.Status status) {
@@ -916,11 +920,11 @@ public class TusUploadResource {
     }
 
     private boolean isSupportedChecksumAlgorithm(String algorithm) {
-        if (algorithm == null || algorithm.isBlank()) {
+        if (algorithm == null || algorithm.isBlank() || !supports(TusExtensions.CHECKSUM)) {
             return false;
         }
         for (String supported : tusRuntimeConfig.checksumAlgorithms()) {
-            if (supported.trim().equalsIgnoreCase(algorithm.trim())) {
+            if (supported.equalsIgnoreCase(algorithm.trim())) {
                 return true;
             }
         }

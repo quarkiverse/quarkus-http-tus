@@ -6,7 +6,9 @@ import java.util.List;
 import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.quarkus.runtime.configuration.MemorySize;
+import io.quarkus.runtime.configuration.TrimmedStringConverter;
 import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithConverter;
 import io.smallrye.config.WithDefault;
 
 @ConfigMapping(prefix = "quarkus.http-tus")
@@ -14,101 +16,115 @@ import io.smallrye.config.WithDefault;
 public interface TusRuntimeConfig {
 
     /**
-     * Maximum upload size.
+     * The maximum size of an upload. The server refuses a larger one with status 413.
      */
     @WithDefault("100G")
     MemorySize maxSize();
 
     /**
-     * Active TUS protocol extensions.
+     * The TUS protocol extensions that the server supports. The server announces them to clients, and
+     * refuses requests that need one that is not in the list. For example, clients cannot delete
+     * uploads if you remove {@code termination}.
      * <p>
-     * {@code checksum-trailer} is absent: reading HTTP request trailers needs
-     * Vert.x 5.3 (eclipse-vertx/vert.x#5253). Announcing it would invite clients to rely on
-     * verification that never happens.
+     * All extensions except {@code checksum}, {@code expiration} and {@code termination} need
+     * {@code creation}. The {@code concatenation-unfinished} extension also needs
+     * {@code concatenation}. The application does not start if the list contains any other name.
      */
     @WithDefault("creation,termination,checksum,expiration,concatenation,concatenation-unfinished,creation-with-upload,creation-defer-length")
-    List<String> extensions();
+    List<@WithConverter(TrimmedStringConverter.class) String> extensions();
 
     /**
-     * Time after creation at which an upload expires and is removed, complete or not — the
-     * application is expected to have moved a finished upload on by then. Set to 0 to disable
-     * expiry (no deadline is recorded).
+     * The time after which the server removes an upload. It starts when the client creates the upload,
+     * and applies to complete uploads too. Move a complete upload to its destination before that.
+     * <p>
+     * With 0, uploads do not expire. The value must not be negative.
      */
     @WithDefault("24H")
     Duration expiration();
 
     /**
-     * Supported checksum algorithms.
+     * The algorithms that clients can use for checksums: {@code sha1}, {@code md5} and {@code sha256}.
+     * The application does not start if the list contains any other name.
      */
     @WithDefault("sha1,md5,sha256")
-    List<String> checksumAlgorithms();
+    List<@WithConverter(TrimmedStringConverter.class) String> checksumAlgorithms();
 
     /**
-     * Maximum requests per minute per client for rate limiting.
+     * The number of POST and PATCH requests that each client can send per minute, if
+     * {@code quarkus.http-tus.rate-limit-enabled} is {@code true}. Must be at least 1.
      */
     @WithDefault("60")
     int rateLimitRequestsPerMinute();
 
     /**
-     * Maximum burst size for rate limiting (initial token count).
+     * The number of requests that a client can send at once before the limit per minute applies. Must
+     * be at least 1.
      */
     @WithDefault("10")
     int rateLimitBurstSize();
 
     /**
-     * Local store configuration.
+     * The bundled store.
      */
     StoreConfig store();
 
     /**
-     * Maximum chunk size per PATCH request.
+     * The maximum number of bytes in one request. The server refuses a larger request with status 413.
+     * It must not exceed {@code quarkus.http-tus.max-size}.
+     * <p>
+     * Quarkus has a limit for requests too: {@code quarkus.http.limits.max-body-size}, with a default
+     * of {@code 10240K}. To allow larger chunks, increase both.
+     * <p>
+     * If the connection breaks in the middle of a chunk, the server keeps the bytes that have arrived.
+     * If the chunk has a checksum, the client must send the whole chunk again.
      */
     @WithDefault("10M")
     MemorySize maxChunkSize();
 
     /**
-     * Time without activity after which an incomplete upload is considered stale and eligible for cleanup.
-     * Set to 0 to disable stale upload cleanup.
+     * The time after the last chunk after which the server removes an incomplete upload. With 0,
+     * incomplete uploads stay until they expire. The value must not be negative.
      */
     @WithDefault("6H")
     Duration staleUploadTimeout();
 
     /**
-     * Time after which an upload lock that has seen no activity is considered abandoned and
-     * may be reclaimed. A lock is refreshed as long as bytes are flowing, so this only bounds a
-     * holder that died or stalled — set it above the longest pause a healthy client may make
-     * mid-chunk. Set to 0 to disable reclamation: a lock is then held until released. Applies
-     * to the bundled local file store.
+     * The time without any bytes after which another request can take over the lock of an upload. A
+     * request that has lost its lock can no longer change the upload. Set this above the longest pause
+     * that a working client makes in a chunk.
+     * <p>
+     * With 0, a request keeps its lock until it ends. The value must not be negative. This applies to
+     * the bundled store.
      */
     @WithDefault("30S")
     Duration lockTimeout();
 
     /**
-     * Time a held-open SSE events stream may outlive its upload's completion before the
-     * framework closes it anyway. The backstop for a consumer that called
-     * {@code TusSseService.holdOpen} but whose {@code finish} never comes — without it an
-     * abandoned pipeline would leak the sink forever. Counted from the completion event.
+     * The time after which the server closes an event stream that the application holds open with
+     * {@code TusSseService.holdOpen}. It starts when the upload is complete.
      */
     @WithDefault("5M")
     Duration sseHoldOpenTimeout();
 
     /**
-     * Maximum number of partial uploads a single {@code Upload-Concat: final} request may
-     * reference. Bounds how much copying one request can schedule; without it the only ceiling
-     * is the HTTP header size limit, which is not a deliberate bound.
+     * The maximum number of partial uploads that a client can join in one request. Must be at least 1.
      */
     @WithDefault("1000")
     int maxConcatParts();
 
     interface StoreConfig {
         /**
-         * Local file store configuration.
+         * The store that writes uploads to a local directory.
          */
         LocalConfig local();
 
         interface LocalConfig {
             /**
-             * Directory for upload storage.
+             * The directory for the uploads. The default directory is inside the temporary directory
+             * of the operating system, so set another one in production.
+             * <p>
+             * If the directory does not exist, it is created, and only the user who runs the
+             * application can access it. Only one application can use the directory at a time.
              */
             @WithDefault("${java.io.tmpdir}/quarkus-http-tus-uploads")
             String uploadDir();

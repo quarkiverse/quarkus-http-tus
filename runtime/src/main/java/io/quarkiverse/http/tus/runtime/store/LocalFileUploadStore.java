@@ -8,9 +8,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.Collections;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,7 +46,6 @@ import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.infrastructure.Infrastructure;
 import io.vertx.core.buffer.Buffer;
-import io.vertx.core.file.FileSystemException;
 import io.vertx.core.file.OpenOptions;
 import io.vertx.mutiny.core.Vertx;
 
@@ -62,6 +66,9 @@ public class LocalFileUploadStore implements UploadStore {
     private static final String META_SUFFIX = ".meta";
     private static final String DIRECTORY_LOCK = ".lock";
     private static final String META_TMP_SUFFIX = ".meta.tmp";
+
+    private static final Set<PosixFilePermission> OPEN_TO_OTHERS = Set.of(PosixFilePermission.OTHERS_READ,
+            PosixFilePermission.OTHERS_WRITE, PosixFilePermission.OTHERS_EXECUTE);
 
     private final Map<String, UploadInfo> uploads = new ConcurrentHashMap<>();
     private final Map<String, Lock> activeLocks = new ConcurrentHashMap<>();
@@ -103,8 +110,8 @@ public class LocalFileUploadStore implements UploadStore {
         this.uploadBaseDir = Path.of(tusRuntimeConfig.store().local().uploadDir()).normalize();
         this.lockTimeoutMs = tusRuntimeConfig.lockTimeout().toMillis();
         try {
-            Files.createDirectories(uploadBaseDir);
-            LOG.infof("TUS uploads dir: %s", uploadBaseDir);
+            createPrivateDirectory(uploadBaseDir);
+            LOG.debugf("The TUS uploads directory is %s", uploadBaseDir);
         } catch (IOException e) {
             throw new RuntimeException("Failed to create uploads directory " + uploadBaseDir, e);
         }
@@ -117,6 +124,26 @@ public class LocalFileUploadStore implements UploadStore {
         initValidated.set(true);
 
         reloadPersistedUploads();
+    }
+
+    /**
+     * Uploads are nobody else's business, and the default directory is inside one that all users of
+     * the machine share. The permissions of an existing directory are left alone.
+     */
+    private static void createPrivateDirectory(Path directory) throws IOException {
+        boolean posix = directory.getFileSystem().supportedFileAttributeViews().contains("posix");
+        if (!Files.isDirectory(directory)) {
+            if (directory.getParent() != null) {
+                Files.createDirectories(directory.getParent());
+            }
+            FileAttribute<?>[] attributes = posix
+                    ? new FileAttribute<?>[] {
+                            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")) }
+                    : new FileAttribute<?>[0];
+            Files.createDirectory(directory, attributes);
+        } else if (posix && !Collections.disjoint(Files.getPosixFilePermissions(directory), OPEN_TO_OTHERS)) {
+            LOG.warnf("All users of this machine can access the TUS uploads directory %s", directory);
+        }
     }
 
     /**
@@ -259,7 +286,7 @@ public class LocalFileUploadStore implements UploadStore {
         }
 
         if (loaded > 0 || expired > 0 || skipped > 0) {
-            LOG.infof("Reloaded persisted uploads: loaded=%d, expired=%d, skipped=%d", loaded, expired, skipped);
+            LOG.debugf("Reloaded persisted uploads: loaded=%d, expired=%d, skipped=%d", loaded, expired, skipped);
         }
     }
 
@@ -383,13 +410,7 @@ public class LocalFileUploadStore implements UploadStore {
                 .chain(() -> Uni.createFrom().failure(displaced(lock)));
         return Uni.combine().any().of(stage, takenOver)
                 .onFailure().call(e -> {
-                    // Only our own file I/O is an error of ours; anything else came down the
-                    // stream (a limit crossed, the client gone) and is the caller's business.
-                    if (e instanceof FileSystemException || e instanceof IOException) {
-                        LOG.errorf(e, "Error staging chunk for upload %s at %d — truncating to safe offset", id, offset);
-                    } else {
-                        LOG.debugf("Staging of upload %s at %d stopped: %s", id, offset, e.getMessage());
-                    }
+                    LOG.debugf("Upload %s: the chunk at %d stopped: %s", id, offset, e.getMessage());
                     // Not after the lock was lost: the file is the new holder's then, whatever this
                     // stage left in it is theirs to overwrite, and truncating would cut their bytes.
                     return pinned(lock, () -> truncateStaged(id, offset))
@@ -484,6 +505,8 @@ public class LocalFileUploadStore implements UploadStore {
                 LOG.warnf("Upload %s was discarded during a write; discarding its result", id);
                 return null;
             }
+            // A holder that lost the lock may have left bytes past the ones of this chunk.
+            truncateStagedTo(id, offset + bytesStaged);
             Instant lastActivity = info.getLastActivity();
             info.setOffset(offset + bytesStaged);
             info.setLastActivity(Instant.now());
@@ -496,6 +519,17 @@ public class LocalFileUploadStore implements UploadStore {
             }
             return null;
         }, false));
+    }
+
+    private void truncateStagedTo(String id, long end) {
+        try (FileChannel channel = FileChannel.open(safePath(id), StandardOpenOption.WRITE)) {
+            if (channel.size() < end) {
+                throw new UploadStoreException("The file of upload " + id + " has " + channel.size() + " bytes, not " + end);
+            }
+            channel.truncate(end);
+        } catch (IOException e) {
+            throw new UploadStoreException("Failed to write the file of upload " + id, e);
+        }
     }
 
     @Override
@@ -558,6 +592,13 @@ public class LocalFileUploadStore implements UploadStore {
                                 .collect().last()
                                 .eventually(out::close)))
                 .flatMap(v -> vertx.executeBlocking(() -> {
+                    // A pipe does not report that its last write failed, and the partials are about
+                    // to be removed.
+                    long joined = Files.size(finalFile);
+                    if (joined != finalInfo.getEntityLength()) {
+                        throw new UploadStoreException("The partial uploads of " + finalId + " have " + joined
+                                + " bytes together, not " + finalInfo.getEntityLength());
+                    }
                     long offset = finalInfo.getOffset();
                     List<String> partialIds = finalInfo.getPartialIds();
                     Instant lastActivity = finalInfo.getLastActivity();
@@ -578,7 +619,7 @@ public class LocalFileUploadStore implements UploadStore {
                 }, false))
                 .replaceWithVoid()
                 .onFailure().call(e -> {
-                    LOG.errorf(e, "Failed to concatenate into %s — truncating partial merge", finalId);
+                    LOG.debugf("Upload %s: the concatenation stopped: %s", finalId, e.getMessage());
                     return truncateStaged(finalId, 0).onFailure().recoverWithNull();
                 })
                 .onFailure().transform(e -> e instanceof UploadStoreException || e instanceof UploadNotFoundException ? e
@@ -731,14 +772,11 @@ public class LocalFileUploadStore implements UploadStore {
             if (discardIfUnlocked(id, expired)) {
                 cleanedIds.add(id);
             } else {
-                LOG.infof("Skipped expired upload %s: in use, will retry next run", id);
+                LOG.debugf("Upload %s has expired but is in use, the next cleanup removes it", id);
             }
         }
 
-        if (!cleanedIds.isEmpty()) {
-            LOG.infof("Cleaned up %d expired uploads: %s", cleanedIds.size(), String.join(", ", cleanedIds));
-        }
-
+        LOG.debugf("Removed expired uploads: %s", cleanedIds);
         return cleanedIds;
     }
 
@@ -761,19 +799,14 @@ public class LocalFileUploadStore implements UploadStore {
 
         List<String> cleanedIds = new ArrayList<>();
         for (String id : staleIds) {
-            LOG.infof("Cleaning up stale upload %s (no activity since %s)", id,
-                    uploads.get(id) != null ? uploads.get(id).getLastActivity() : "unknown");
             if (discardIfUnlocked(id, stale)) {
                 cleanedIds.add(id);
             } else {
-                LOG.infof("Skipped stale upload %s: in use, will retry next run", id);
+                LOG.debugf("Upload %s is stale but is in use, the next cleanup removes it", id);
             }
         }
 
-        if (!cleanedIds.isEmpty()) {
-            LOG.infof("Cleaned up %d stale uploads", cleanedIds.size());
-        }
-
+        LOG.debugf("Removed stale uploads: %s", cleanedIds);
         return cleanedIds;
     }
 
@@ -818,16 +851,13 @@ public class LocalFileUploadStore implements UploadStore {
                 }
                 // If there's no in-memory entry and no .meta file, it's an orphan
                 if (!uploads.containsKey(name) && !Files.exists(uploadBaseDir.resolve(name + META_SUFFIX))) {
-                    LOG.infof("Removing orphan data file: %s", name);
+                    LOG.debugf("Removing the file %s, which belongs to no upload", name);
                     Files.deleteIfExists(file);
                     cleaned++;
                 }
             }
         } catch (IOException e) {
             LOG.warnf(e, "Failed to scan for orphan files in %s", uploadBaseDir);
-        }
-        if (cleaned > 0) {
-            LOG.infof("Cleaned up %d orphan files", cleaned);
         }
         return cleaned;
     }

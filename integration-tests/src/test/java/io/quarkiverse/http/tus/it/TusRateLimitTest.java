@@ -3,6 +3,7 @@ package io.quarkiverse.http.tus.it;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.Map;
 
@@ -111,5 +112,15 @@ class TusRateLimitTest {
                     .then()
                     .statusCode(200);
         }
+    }
+
+    @Test
+    void theConnectionStaysUsableAfterA429() throws Exception {
+        String request = "POST /tus HTTP/1.1\r\nTus-Resumable: 1.0.0\r\nUpload-Length: 500\r\n"
+                + "X-Forwarded-For: 10.0.0.77\r\nContent-Type: application/offset+octet-stream";
+        for (int i = 0; i < 3; i++) {
+            assertEquals("201 204", RawHttp.statusThenOptions(request, new byte[500]));
+        }
+        assertEquals("429 204", RawHttp.statusThenOptions(request, new byte[300_000]));
     }
 }

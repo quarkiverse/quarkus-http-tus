@@ -301,6 +301,31 @@ public abstract class AbstractUploadStoreContractTest {
         assertContent(id, "abcd");
     }
 
+    /** The holder of the lock may die between stage and commit. The next chunk may be shorter than its own. */
+    @Test
+    public void bytesOfAnAbandonedStageDoNotBecomePartOfTheNextChunk() {
+        String id = create(10);
+        write(id, 0, "ab");
+        locked(id, lock -> stage(lock, 2, bytes("XXXXXX"), 6));
+
+        assertEquals(4, write(id, 2, "cd"));
+        assertEquals(4, info(id).getOffset());
+        assertContent(id, "abcd");
+    }
+
+    /** A client that goes away ends the stream early, and the framework commits what has arrived. */
+    @Test
+    public void aStreamShorterThanExpectedCanBeCommitted() {
+        String id = create(5);
+        locked(id, lock -> {
+            assertEquals(2, stage(lock, 0, bytes("he"), 5));
+            return await(store().commitChunk(lock, 0, 2));
+        });
+        assertEquals(2, info(id).getOffset());
+        assertEquals(5, write(id, 2, "llo"));
+        assertContent(id, "hello");
+    }
+
     @Test
     public void abortWithoutStageIsANoOp() {
         String id = create(10);

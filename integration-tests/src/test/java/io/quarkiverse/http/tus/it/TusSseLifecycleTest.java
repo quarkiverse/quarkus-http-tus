@@ -272,4 +272,22 @@ class TusSseLifecycleTest {
             }
         }
     }
+
+    @Test
+    void progressStreamOfAFinalUploadGoesTo100AndCloses() throws Exception {
+        String partial = createPartialUpload(3);
+        String merged = given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(201).extract().header("Location");
+        HttpURLConnection conn = open("/tus/progress", extractId(merged));
+        try {
+            CompletableFuture<String> drained = drain(conn);
+            Thread.sleep(300);
+            uploadData(partial, new byte[3], 0);
+            given().header("Tus-Resumable", "1.0.0").when().head(merged).then().statusCode(200);
+            String received = closed(drained, "progress");
+            assertTrue(received.contains("\"percentage\": 100"), received);
+        } finally {
+            conn.disconnect();
+        }
+    }
 }

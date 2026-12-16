@@ -11,18 +11,33 @@ import jakarta.json.JsonObject;
 import jakarta.json.JsonReader;
 import jakarta.json.JsonString;
 
+/**
+ * The record of an upload. The extension decides what is in it, and an {@link UploadStore} keeps it.
+ * {@link #toJson} and {@link #fromJson} convert it for storage.
+ */
 public class UploadInfo {
 
+    /** The length of the upload in bytes, or -1 if the client has not declared it yet. */
     private long entityLength;
+    /** The number of bytes that are part of the upload. */
     private long offset;
+    /** The value of the {@code Upload-Metadata} header, or null. */
     private String metadata;
+    /** Whether this is one part of a parallel upload. */
     private boolean isPartial;
+    /** The {@code Upload-Concat} header of a final upload, as the client sent it, or null. */
     private String uploadConcatMergedValue;
+    /** When the upload expires, or null if it does not. */
     private Instant expiresAt;
+    /** Whether the client still has to declare the length. */
     private boolean deferredLength;
+    /** Whether this is a final upload whose parts are not joined yet. */
     private boolean isFinalConcat;
+    /** The parts of such a final upload, in the order of their bytes, or null. */
     private List<String> partialIds;
+    /** The name of the user who created the upload, or null. */
     private String uploaderId;
+    /** When the upload was created or received its last chunk. */
     private Instant lastActivity;
 
     public long getEntityLength() {

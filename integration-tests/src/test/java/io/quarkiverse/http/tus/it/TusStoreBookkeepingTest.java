@@ -4,9 +4,11 @@ import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import jakarta.inject.Inject;
 
@@ -92,6 +94,35 @@ class TusStoreBookkeepingTest {
             Stores.await(uploadStore.abortChunk(lock, 0).onFailure().recoverWithNull());
             Stores.unlock(uploadStore, lock);
             Stores.discard(uploadStore, id);
+        }
+    }
+
+    /** Otherwise the record says that the upload is complete, and the partials are removed. */
+    @Test
+    void aConcatenationThatLostBytesFails() throws Exception {
+        UploadInfo partialInfo = new UploadInfo();
+        partialInfo.setEntityLength(10L);
+        partialInfo.setPartial(true);
+        String partial = Stores.create(uploadStore, partialInfo);
+        UploadInfo finalInfo = new UploadInfo();
+        finalInfo.setEntityLength(10L);
+        finalInfo.setFinalConcat(true);
+        finalInfo.setPartialIds(List.of(partial));
+        String merged = Stores.create(uploadStore, finalInfo);
+        UploadLock partialLock = Stores.lock(uploadStore, partial);
+        UploadLock finalLock = Stores.lock(uploadStore, merged);
+        try {
+            Files.write(Path.of(uploadDir, partial), new byte[7]);
+
+            assertThrows(Exception.class, () -> Stores.await(uploadStore.concatenate(finalLock, List.of(partialLock))));
+            UploadInfo after = Stores.find(uploadStore, merged).orElseThrow();
+            assertTrue(after.isFinalConcat(), "the final upload is said to be complete");
+            assertEquals(0, after.getOffset());
+        } finally {
+            Stores.unlock(uploadStore, partialLock);
+            Stores.unlock(uploadStore, finalLock);
+            Stores.discard(uploadStore, partial);
+            Stores.discard(uploadStore, merged);
         }
     }
 }

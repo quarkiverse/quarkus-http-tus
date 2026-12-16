@@ -42,7 +42,7 @@ public class UploadExpirationScheduler {
         List<String> cleaned = uploadStore.cleanupExpiredUploads().await().atMost(CLEANUP_TIMEOUT);
         cleaned.forEach(events::uploadDiscarded);
         if (!cleaned.isEmpty()) {
-            LOG.infof("Scheduled cleanup removed %d expired uploads", cleaned.size());
+            LOG.infof("Removed %d expired uploads", cleaned.size());
         }
     }
 
@@ -68,7 +68,7 @@ public class UploadExpirationScheduler {
             List<String> cleaned = uploadStore.cleanupStaleUploads(inactivity).await().atMost(CLEANUP_TIMEOUT);
             cleaned.forEach(events::uploadDiscarded);
             if (!cleaned.isEmpty()) {
-                LOG.infof("Scheduled cleanup removed %d stale uploads", cleaned.size());
+                LOG.infof("Removed %d stale uploads", cleaned.size());
             }
         }
     }
@@ -77,7 +77,7 @@ public class UploadExpirationScheduler {
     public void cleanupOrphanFiles() {
         int cleaned = uploadStore.cleanupOrphanFiles().await().atMost(CLEANUP_TIMEOUT);
         if (cleaned > 0) {
-            LOG.infof("Scheduled cleanup removed %d orphaned files", cleaned);
+            LOG.infof("Removed %d files that belong to no upload", cleaned);
         }
     }
 }

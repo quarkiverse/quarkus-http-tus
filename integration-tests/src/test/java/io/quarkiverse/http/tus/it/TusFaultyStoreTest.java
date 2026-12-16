@@ -114,32 +114,48 @@ class TusFaultyStoreTest extends TusUploadTestBase {
 
     /**
      * When the client goes away mid-chunk, Quarkus REST cancels the request's pipeline rather
-     * than failing it. The store was promised an abort for every stage that does not commit,
-     * and it must get one — before the lock is released, so nobody stages into the same place
-     * while the abort is still rolling back.
+     * than failing it. The bytes that arrived are stored all the same, so that the client can
+     * resume from there.
      */
     @Test
-    void clientDisconnectMidChunkAbortsTheStagedChunk() throws Exception {
+    void clientDisconnectMidChunkKeepsWhatArrived() throws Exception {
         String location = createUpload(10_000);
         String id = extractId(location);
-        int port = Integer.getInteger("quarkus.http.test-port", 8081);
-        try (java.net.Socket socket = new java.net.Socket("localhost", port)) {
-            java.io.OutputStream out = socket.getOutputStream();
-            out.write(("PATCH /tus/" + id + " HTTP/1.1\r\nHost: localhost\r\nTus-Resumable: 1.0.0\r\n"
-                    + "Upload-Offset: 0\r\nContent-Type: application/offset+octet-stream\r\n"
-                    + "Content-Length: 1000\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            out.write(new byte[400]);
-            out.flush();
-            Thread.sleep(300);
-        }
+        RawHttp.hangUp("PATCH " + location + " HTTP/1.1\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: 0\r\n"
+                + "Content-Type: application/offset+octet-stream", 1000, new byte[400]);
 
+        awaitTrue(() -> Stores.find(store(), id).orElseThrow().getOffset() == 400 && !Stores.isLocked(store(), id),
+                "the 400 bytes that arrived were not stored");
+        assertEquals(0, store().abortCalls.get());
+        uploadData(location, new byte[100], 400);
+    }
+
+    /**
+     * A checksum covers the whole chunk, so a part of it cannot be verified. The store was promised
+     * an abort for every stage that does not commit, and it must get one before the lock is
+     * released, so nobody stages into the same place while the abort is still rolling back.
+     */
+    @Test
+    void clientDisconnectInAChunkWithAChecksumAbortsTheStagedChunk() throws Exception {
+        String location = createUpload(10_000);
+        String id = extractId(location);
+        RawHttp.hangUp("PATCH " + location + " HTTP/1.1\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: 0\r\n"
+                + "Upload-Checksum: sha1 Kq5sNclPz7QV2+lfQIuc6R7oRu0=\r\n"
+                + "Content-Type: application/offset+octet-stream", 1000, new byte[400]);
+
+        awaitTrue(() -> store().abortCalls.get() == 1 && !Stores.isLocked(store(), id),
+                "the store was not told to abort the interrupted chunk");
+        assertEquals(0, Stores.find(store(), id).orElseThrow().getOffset());
+        uploadData(location, new byte[100], 0); // the upload is still usable
+    }
+
+    private static void awaitTrue(java.util.function.BooleanSupplier condition, String message)
+            throws InterruptedException {
         long deadline = System.currentTimeMillis() + 5_000;
-        while (store().abortCalls.get() == 0 && System.currentTimeMillis() < deadline) {
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
             Thread.sleep(50);
         }
-        assertEquals(1, store().abortCalls.get(), "the store was not told to abort the interrupted chunk");
-        assertEquals(0, Stores.find(store(), id).orElseThrow().getOffset());
-        uploadData(location, new byte[100], 0); // lock released, upload still usable
+        assertTrue(condition.getAsBoolean(), message);
     }
 
     /**
