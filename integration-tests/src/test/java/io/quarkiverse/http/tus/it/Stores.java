@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.Optional;
 
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.smallrye.mutiny.Uni;
 
@@ -30,19 +31,41 @@ final class Stores {
         return await(store.createUpload(info));
     }
 
-    static void update(UploadStore store, String id, UploadInfo info) {
-        await(store.updateUploadInfo(id, info));
+    /** The lock, or an assertion failure if someone else holds it. */
+    static UploadLock lock(UploadStore store, String id) {
+        return tryLock(store, id).orElseThrow(() -> new AssertionError("upload " + id + " is locked"));
     }
 
-    static boolean discard(UploadStore store, String id) {
-        return await(store.discardUpload(id));
-    }
-
-    static boolean lock(UploadStore store, String id) {
+    static Optional<UploadLock> tryLock(UploadStore store, String id) {
         return await(store.acquireLock(id));
     }
 
-    static void unlock(UploadStore store, String id) {
-        await(store.releaseLock(id));
+    static boolean isLocked(UploadStore store, String id) {
+        Optional<UploadLock> lock = tryLock(store, id);
+        lock.ifPresent(acquired -> unlock(store, acquired));
+        return lock.isEmpty();
+    }
+
+    static void unlock(UploadStore store, UploadLock lock) {
+        await(store.releaseLock(lock));
+    }
+
+    /** Takes the lock for it, as every caller in the extension does. */
+    static void update(UploadStore store, String id, UploadInfo info) {
+        UploadLock lock = lock(store, id);
+        try {
+            await(store.updateUploadInfo(lock, info));
+        } finally {
+            unlock(store, lock);
+        }
+    }
+
+    static boolean discard(UploadStore store, String id) {
+        UploadLock lock = lock(store, id);
+        try {
+            return await(store.discardUpload(lock));
+        } finally {
+            unlock(store, lock);
+        }
     }
 }

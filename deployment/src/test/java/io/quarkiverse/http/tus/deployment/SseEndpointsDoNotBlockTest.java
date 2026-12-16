@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.quarkus.test.QuarkusExtensionTest;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -135,42 +136,42 @@ public class SseEndpointsDoNotBlockTest {
         }
 
         @Override
-        public Uni<Void> updateUploadInfo(String id, UploadInfo info) {
+        public Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info) {
             return Uni.createFrom().voidItem();
         }
 
         @Override
-        public Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength) {
+        public Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength) {
             return Uni.createFrom().failure(new UnsupportedOperationException());
         }
 
         @Override
-        public Uni<Void> commitChunk(String id, long offset, long bytesStaged) {
+        public Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged) {
             return Uni.createFrom().voidItem();
         }
 
         @Override
-        public Uni<Void> abortChunk(String id, long offset) {
+        public Uni<Void> abortChunk(UploadLock lock, long offset) {
             return Uni.createFrom().voidItem();
         }
 
         @Override
-        public Uni<Void> concatenate(String finalId, List<String> sourceIds) {
+        public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) {
             return Uni.createFrom().voidItem();
         }
 
         @Override
-        public Uni<Boolean> discardUpload(String id) {
+        public Uni<Boolean> discardUpload(UploadLock lock) {
             return Uni.createFrom().item(false);
         }
 
         @Override
-        public Uni<Boolean> acquireLock(String id) {
-            return Uni.createFrom().item(true);
+        public Uni<Optional<UploadLock>> acquireLock(String id) {
+            return Uni.createFrom().item(Optional.of(UploadLock.create(id)));
         }
 
         @Override
-        public Uni<Void> releaseLock(String id) {
+        public Uni<Void> releaseLock(UploadLock lock) {
             return Uni.createFrom().voidItem();
         }
 

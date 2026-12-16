@@ -9,6 +9,7 @@ import jakarta.enterprise.inject.Alternative;
 import jakarta.inject.Singleton;
 
 import io.quarkiverse.http.tus.spi.OffsetMismatchException;
+import io.quarkiverse.http.tus.spi.UploadLock;
 import io.quarkiverse.http.tus.spi.UploadNotFoundException;
 import io.quarkiverse.http.tus.spi.UploadStoreException;
 import io.smallrye.mutiny.Multi;
@@ -38,13 +39,26 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     public final AtomicBoolean plainIds = new AtomicBoolean();
     private final AtomicInteger idCounter = new AtomicInteger();
 
+    /** The next call of this SPI method finds that its lock was given to {@link #nextHolder}. */
+    public volatile String loseLockBefore;
+    public volatile UploadLock nextHolder;
+
     public final AtomicInteger abortCalls = new AtomicInteger();
     public final AtomicBoolean appendRanOnEventLoop = new AtomicBoolean();
     public volatile String lastCreatedId;
     /** Thread each SPI method was last called on, so a test can see where the framework calls from. */
     public final java.util.Map<String, String> callingThreads = new java.util.concurrent.ConcurrentHashMap<>();
 
+    private void loseLock(String method, UploadLock lock) {
+        if (method.equals(loseLockBefore)) {
+            loseLockBefore = null;
+            nextHolder = takeOver(lock.uploadId());
+        }
+    }
+
     public void reset() {
+        loseLockBefore = null;
+        nextHolder = null;
         callingThreads.clear();
         concatenateDelay = Duration.ZERO;
         plainIds.set(false);
@@ -67,16 +81,17 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     }
 
     @Override
-    public Uni<Void> concatenate(String finalId, List<String> sourceIds) {
+    public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) {
+        loseLock("concatenate", finalLock);
         if (concatenateDelay.isZero()) {
-            return super.concatenate(finalId, sourceIds);
+            return super.concatenate(finalLock, sourceLocks);
         }
         return Uni.createFrom().voidItem().onItem().delayIt().by(concatenateDelay)
-                .chain(() -> super.concatenate(finalId, sourceIds));
+                .chain(() -> super.concatenate(finalLock, sourceLocks));
     }
 
     @Override
-    public Uni<Boolean> acquireLock(String id) {
+    public Uni<java.util.Optional<UploadLock>> acquireLock(String id) {
         callingThreads.put("acquireLock", Thread.currentThread().getName());
         return super.acquireLock(id);
     }
@@ -88,9 +103,9 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     }
 
     @Override
-    public Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength) {
+    public Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength) {
         if (throwSyncFromStage.get()) {
-            throw new UploadNotFoundException(id);
+            throw new UploadNotFoundException(lock.uploadId());
         }
         int stale = reportStaleOffsetAs.get();
         if (stale >= 0) {
@@ -99,20 +114,38 @@ public class FaultyUploadStore extends InMemoryUploadStore {
         if (wrapStreamFailures.get()) {
             data = data.onFailure().transform(e -> new UploadStoreException("sdk wrapped: " + e, e));
         }
-        return super.stageChunk(id, offset, data, expectedLength);
+        return super.stageChunk(lock, offset, data, expectedLength);
     }
 
     @Override
-    public Uni<Void> abortChunk(String id, long offset) {
+    public Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged) {
+        loseLock("commitChunk", lock);
+        return super.commitChunk(lock, offset, bytesStaged);
+    }
+
+    @Override
+    public Uni<Void> updateUploadInfo(UploadLock lock, io.quarkiverse.http.tus.spi.UploadInfo info) {
+        loseLock("updateUploadInfo", lock);
+        return super.updateUploadInfo(lock, info);
+    }
+
+    @Override
+    public Uni<Boolean> discardUpload(UploadLock lock) {
+        loseLock("discardUpload", lock);
+        return super.discardUpload(lock);
+    }
+
+    @Override
+    public Uni<Void> abortChunk(UploadLock lock, long offset) {
         abortCalls.incrementAndGet();
-        return super.abortChunk(id, offset);
+        return super.abortChunk(lock, offset);
     }
 
     @Override
-    protected void appendBytes(String id, long offset, byte[] data) {
+    protected void appendBytes(UploadLock lock, long offset, byte[] data) {
         if (Context.isOnEventLoopThread()) {
             appendRanOnEventLoop.set(true);
         }
-        super.appendBytes(id, offset, data);
+        super.appendBytes(lock, offset, data);
     }
 }

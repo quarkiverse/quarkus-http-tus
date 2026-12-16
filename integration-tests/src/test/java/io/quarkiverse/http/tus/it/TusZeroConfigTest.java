@@ -11,6 +11,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -70,14 +71,14 @@ class TusZeroConfigTest {
         info.setEntityLength(100L);
         info.setOffset(0L);
         String id = Stores.create(uploadStore, info);
-        assertTrue(Stores.lock(uploadStore, id));
+        UploadLock lock = Stores.lock(uploadStore, id);
         try {
             Thread.sleep(200);
-            assertFalse(Stores.lock(uploadStore, id), "an idle lock was reclaimed with the timeout disabled");
+            assertTrue(Stores.isLocked(uploadStore, id), "an idle lock was reclaimed with the timeout disabled");
             Stores.await(uploadStore.cleanupStaleLocks());
-            assertFalse(Stores.lock(uploadStore, id), "the stale-lock sweep removed a lock with the timeout disabled");
+            assertTrue(Stores.isLocked(uploadStore, id), "the stale-lock sweep removed a lock with the timeout disabled");
         } finally {
-            Stores.unlock(uploadStore, id);
+            Stores.unlock(uploadStore, lock);
             Stores.discard(uploadStore, id);
         }
     }

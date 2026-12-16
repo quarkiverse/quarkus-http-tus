@@ -27,9 +27,10 @@ C -> F : PATCH /tus/{id}\nUpload-Offset: n, Upload-Checksum (optional)\nbody str
 F -> R
 R -> S : acquireLock(id)
 alt lock held elsewhere
-  S --> R : false
+  S --> R : empty
   R --> C : 423 Locked
 end
+S --> R : lock (with a token)
 R -> S : findUploadInfo(id)
 R -> A : isDenied(info, user)
 alt not owner
@@ -38,8 +39,8 @@ end
 alt Upload-Offset != info.offset
   R --> C : 409 Conflict
 end
-R -> W : write(id, info, offset, body, digests)
-W -> S : stageChunk(id, offset, Multi<Buffer>, expectedLength)
+R -> W : write(lock, info, offset, body, digests)
+W -> S : stageChunk(lock, offset, Multi<Buffer>, expectedLength)
 note right of W
   Bytes stream straight through a ChunkStream
   that digests them and enforces max-chunk-size.
@@ -47,7 +48,7 @@ note right of W
 end note
 S --> W : bytes staged
 alt checksum matches (or none sent)
-  W -> S : commitChunk(id, offset, staged)
+  W -> S : commitChunk(lock, offset, staged)
   S --> W : offset advanced, record persisted
   W -> E : chunkReceived(id, size, newOffset)
   E -> O : TusChunkReceivedEvent, SSE progress
@@ -56,12 +57,12 @@ alt checksum matches (or none sent)
     R -> E : uploadCompleted(id, info)
     E -> O : TusUploadCompletedEvent
   end
-  R -> S : releaseLock(id)
+  R -> S : releaseLock(lock)
   R --> C : 204 No Content\nUpload-Offset: newOffset
 else checksum mismatch, or the client disconnected mid-chunk
-  W -> S : abortChunk(id, offset)
+  W -> S : abortChunk(lock, offset)
   S --> W : staged bytes discarded, upload as it was
-  R -> S : releaseLock(id)
+  R -> S : releaseLock(lock)
   R --> C : 460 Checksum Mismatch\n(or the connection is simply gone)
 end
 @enduml

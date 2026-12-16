@@ -26,6 +26,7 @@ import io.quarkiverse.http.tus.runtime.config.TusRuntimeConfig;
 import io.quarkiverse.http.tus.runtime.store.LocalFileUploadStore;
 import io.quarkiverse.http.tus.spi.OffsetMismatchException;
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.mutiny.Multi;
@@ -105,7 +106,7 @@ class TusEdgeCaseTest {
         String location = createUpload(100);
         String uploadId = extractId(location);
 
-        assertTrue(Stores.lock(uploadStore, uploadId), "Test needs to hold the lock");
+        UploadLock lock = Stores.lock(uploadStore, uploadId);
         try {
             given()
                     .header("Tus-Resumable", "1.0.0")
@@ -116,7 +117,7 @@ class TusEdgeCaseTest {
                     .then()
                     .statusCode(423);
         } finally {
-            Stores.unlock(uploadStore, uploadId);
+            Stores.unlock(uploadStore, lock);
         }
     }
 
@@ -141,10 +142,12 @@ class TusEdgeCaseTest {
                 .statusCode(204);
 
         // Offset is now 4. Writing at 0 again must be refused, not silently applied.
-        assertThrows(OffsetMismatchException.class, () -> uploadStore.stageChunk(uploadId, 0,
+        UploadLock lock = Stores.lock(uploadStore, uploadId);
+        assertThrows(OffsetMismatchException.class, () -> uploadStore.stageChunk(lock, 0,
                 Multi.createFrom().item(Buffer.buffer("BB")), 2)
                 .await().atMost(java.time.Duration.ofSeconds(5)),
                 "Staging at a stale offset must fail");
+        Stores.unlock(uploadStore, lock);
 
         assertEquals(4, Stores.find(uploadStore, uploadId).orElseThrow().getOffset(),
                 "Offset must be unchanged after the rejected write");
@@ -264,7 +267,7 @@ class TusEdgeCaseTest {
         String location = createUpload(100);
         String uploadId = extractId(location);
 
-        assertTrue(Stores.lock(uploadStore, uploadId), "Test needs to hold the lock");
+        UploadLock lock = Stores.lock(uploadStore, uploadId);
         try {
             given()
                     .header("Tus-Resumable", "1.0.0")
@@ -272,7 +275,7 @@ class TusEdgeCaseTest {
                     .then()
                     .statusCode(423);
         } finally {
-            Stores.unlock(uploadStore, uploadId);
+            Stores.unlock(uploadStore, lock);
         }
 
         // The upload must have survived the attempt, and be deletable once unlocked.
@@ -305,7 +308,7 @@ class TusEdgeCaseTest {
 
         Path dataFile = Path.of(tusRuntimeConfig.store().local().uploadDir(), uploadId);
 
-        assertTrue(Stores.lock(uploadStore, uploadId), "Test needs to hold the lock");
+        UploadLock lock = Stores.lock(uploadStore, uploadId);
         try {
             given()
                     .header("Tus-Resumable", "1.0.0")
@@ -317,7 +320,7 @@ class TusEdgeCaseTest {
             assertTrue(Files.exists(dataFile), "Data file must survive a refused delete");
             assertArrayEquals(data, Files.readAllBytes(dataFile), "Data must be intact");
         } finally {
-            Stores.unlock(uploadStore, uploadId);
+            Stores.unlock(uploadStore, lock);
         }
 
         given()
@@ -482,20 +485,14 @@ class TusEdgeCaseTest {
     // ---- Lock timeout reclamation ----
 
     @Test
-    void testStaleLockIsReclaimed() {
+    void testLockIsExclusiveUntilReleased() {
         String location = createUpload(100);
         String uploadId = extractId(location);
 
-        // Manually acquire a lock with a past timestamp to simulate stale lock
-        assertTrue(Stores.lock(uploadStore, uploadId), "Initial lock should be acquired");
-
-        // The lock is fresh, so a second acquire should fail
-        assertFalse(Stores.lock(uploadStore, uploadId), "Lock should not be re-acquired while held");
-
-        // Release and verify re-acquisition
-        Stores.unlock(uploadStore, uploadId);
-        assertTrue(Stores.lock(uploadStore, uploadId), "Lock should be acquirable after release");
-        Stores.unlock(uploadStore, uploadId);
+        UploadLock lock = Stores.lock(uploadStore, uploadId);
+        assertTrue(Stores.isLocked(uploadStore, uploadId), "Lock should not be re-acquired while held");
+        Stores.unlock(uploadStore, lock);
+        assertFalse(Stores.isLocked(uploadStore, uploadId), "Lock should be acquirable after release");
     }
 
     @Test
@@ -504,14 +501,14 @@ class TusEdgeCaseTest {
             String location = createUpload(100);
             String uploadId = extractId(location);
 
-            assertTrue(Stores.lock(uploadStore, uploadId));
+            UploadLock lock = Stores.lock(uploadStore, uploadId);
 
             // Cleanup should not remove a fresh lock
             Stores.await(localStore.cleanupStaleLocks());
-            assertFalse(Stores.lock(uploadStore, uploadId),
+            assertTrue(Stores.isLocked(uploadStore, uploadId),
                     "Fresh lock should NOT be cleaned up");
 
-            Stores.unlock(uploadStore, uploadId);
+            Stores.unlock(uploadStore, lock);
         }
     }
 
@@ -976,10 +973,12 @@ class TusEdgeCaseTest {
             String location = createUpload(data.length);
             String uploadId = extractId(location);
 
-            long staged = uploadStore.stageChunk(uploadId, 0,
+            UploadLock lock = Stores.lock(uploadStore, uploadId);
+            long staged = uploadStore.stageChunk(lock, 0,
                     Multi.createFrom().item(Buffer.buffer(data)), data.length)
                     .await().atMost(java.time.Duration.ofSeconds(5));
-            uploadStore.commitChunk(uploadId, 0, staged).await().atMost(java.time.Duration.ofSeconds(5));
+            uploadStore.commitChunk(lock, 0, staged).await().atMost(java.time.Duration.ofSeconds(5));
+            Stores.unlock(uploadStore, lock);
             assertEquals(data.length, staged, "Initial data should be written");
             assertEquals(data.length, Stores.find(uploadStore, uploadId).orElseThrow().getOffset());
 

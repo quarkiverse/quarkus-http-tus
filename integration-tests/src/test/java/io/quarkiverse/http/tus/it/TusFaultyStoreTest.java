@@ -108,8 +108,7 @@ class TusFaultyStoreTest extends TusUploadTestBase {
 
         String id = store().lastCreatedId;
         assertNotNull(id);
-        assertTrue(Stores.lock(store(), id), "lock leaked by the failed creation-with-upload");
-        Stores.unlock(store(), id);
+        assertFalse(Stores.isLocked(store(), id), "lock leaked by the failed creation-with-upload");
         assertTrue(Stores.find(store(), id).isEmpty(), "failed creation-with-upload left its upload behind");
     }
 
@@ -244,5 +243,70 @@ class TusFaultyStoreTest extends TusUploadTestBase {
         String merged = given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
                 .when().post("/tus").then().statusCode(201).extract().header("Location");
         given().header("Tus-Resumable", "1.0.0").when().delete(merged).then().statusCode(204);
+    }
+
+    /**
+     * A request whose lock was given to another one gets 423, so the client asks for the offset and
+     * resumes. What the other request has is left alone: its lock, and the upload.
+     */
+    @Test
+    void aPatchThatLostItsLockGets423AndChangesNothing() {
+        String location = createUpload(100);
+        String id = extractId(location);
+        store().loseLockBefore = "commitChunk";
+
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Offset", "0")
+                .contentType("application/offset+octet-stream").body(new byte[10])
+                .when().patch(location).then().statusCode(423);
+
+        assertEquals(0, store().abortCalls.get(), "an abort would hit what the next holder has staged");
+        assertEquals(0, Stores.find(store(), id).orElseThrow().getOffset());
+        assertTrue(Stores.isLocked(store(), id), "the late release freed the next holder's lock");
+        Stores.unlock(store(), store().nextHolder);
+        uploadData(location, new byte[10], 0);
+    }
+
+    @Test
+    void declaringTheLengthWithALostLockGets423() {
+        String location = given().header("Tus-Resumable", "1.0.0").header("Upload-Defer-Length", "1")
+                .when().post("/tus").then().statusCode(201).extract().header("Location");
+        String id = extractId(location);
+        store().loseLockBefore = "updateUploadInfo";
+
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Offset", "0").header("Upload-Length", "10")
+                .contentType("application/offset+octet-stream").body(new byte[10])
+                .when().patch(location).then().statusCode(423);
+
+        assertTrue(Stores.find(store(), id).orElseThrow().isDeferredLength(), "the length was declared all the same");
+        assertTrue(Stores.isLocked(store(), id), "the late release freed the next holder's lock");
+    }
+
+    @Test
+    void aDeleteThatLostItsLockGets423AndKeepsTheUpload() {
+        String location = createUpload(100);
+        store().loseLockBefore = "discardUpload";
+
+        given().header("Tus-Resumable", "1.0.0").when().delete(location).then().statusCode(423);
+
+        Stores.unlock(store(), store().nextHolder);
+        given().header("Tus-Resumable", "1.0.0").when().head(location).then().statusCode(200);
+    }
+
+    /** The merge is left to the next request: the partials stay, and so does the pending final. */
+    @Test
+    void aMergeThatLostItsLockIsDoneByTheNextRequest() {
+        String partial = createPartialUpload(3);
+        uploadData(partial, "abc".getBytes(), 0);
+        store().loseLockBefore = "concatenate";
+
+        String merged = given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(201).extract().header("Location");
+        String id = extractId(merged);
+        assertTrue(Stores.find(store(), id).orElseThrow().isFinalConcat());
+        assertTrue(Stores.find(store(), extractId(partial)).isPresent(), "a partial was discarded without a merge");
+
+        Stores.unlock(store(), store().nextHolder);
+        given().header("Tus-Resumable", "1.0.0").when().head(merged).then().statusCode(200);
+        assertArrayEquals("abc".getBytes(), store().getData(id));
     }
 }

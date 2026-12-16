@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import io.quarkiverse.http.tus.runtime.UploadProgressService;
 import io.quarkiverse.http.tus.runtime.model.UploadProgress;
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.mutiny.Multi;
@@ -76,18 +77,20 @@ class TusStoreBookkeepingTest {
         info.setEntityLength(100L);
         info.setOffset(0L);
         String id = Stores.create(uploadStore, info);
+        UploadLock lock = Stores.lock(uploadStore, id);
         Path blocker = Path.of(uploadDir, id + ".meta.tmp");
         try {
-            assertEquals(10L, Stores.await(uploadStore.stageChunk(id, 0,
+            assertEquals(10L, Stores.await(uploadStore.stageChunk(lock, 0,
                     Multi.createFrom().item(Buffer.buffer(new byte[10])), 10)));
             Files.createDirectory(blocker); // the record's temporary file cannot be written now
 
-            assertThrows(Exception.class, () -> Stores.await(uploadStore.commitChunk(id, 0, 10)));
+            assertThrows(Exception.class, () -> Stores.await(uploadStore.commitChunk(lock, 0, 10)));
             assertEquals(0, Stores.find(uploadStore, id).orElseThrow().getOffset(),
                     "the offset advanced although its record was not written");
         } finally {
             Files.deleteIfExists(blocker);
-            Stores.await(uploadStore.abortChunk(id, 0).onFailure().recoverWithNull());
+            Stores.await(uploadStore.abortChunk(lock, 0).onFailure().recoverWithNull());
+            Stores.unlock(uploadStore, lock);
             Stores.discard(uploadStore, id);
         }
     }

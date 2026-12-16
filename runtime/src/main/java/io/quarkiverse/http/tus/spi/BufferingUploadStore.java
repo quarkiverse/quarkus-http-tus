@@ -17,7 +17,8 @@ import io.vertx.core.buffer.Buffer;
  * The staged-write contract is satisfied by holding each staged chunk in memory:
  * {@link #stageChunk} collects the stream, {@link #commitChunk} hands the bytes to
  * {@link #appendBytes} and advances the record, {@link #abortChunk} drops them. That buffers a
- * chunk per in-flight upload — which is the point of choosing this class. A store that cares
+ * chunk per in-flight upload — which is the point of choosing this class. The chunks are held per
+ * lock, so a lost lock is noticed when {@link #appendBytes} checks it, before anything is written. A store that cares
  * about memory implements the three methods directly.
  * <p>
  * Subclasses implement the record methods ({@link #findUploadInfo}, {@link #createUpload},
@@ -28,7 +29,7 @@ import io.vertx.core.buffer.Buffer;
  */
 public abstract class BufferingUploadStore implements UploadStore {
 
-    private final Map<String, byte[]> staged = new ConcurrentHashMap<>();
+    private final Map<UploadLock, byte[]> staged = new ConcurrentHashMap<>();
 
     /**
      * Appends {@code data} to the upload's bytes. Called from {@link #commitChunk} while the
@@ -36,12 +37,14 @@ public abstract class BufferingUploadStore implements UploadStore {
      * where the first byte lands. Store bytes only — the adapter advances the record.
      * <p>
      * Write at {@code offset}, over whatever is there, rather than at the end: if this succeeds but
-     * persisting the record then fails, the client sends the same bytes again.
+     * persisting the record then fails, the client sends the same bytes again. Throw
+     * {@link UploadLockLostException} instead of writing if {@code lock} is not the current one.
      */
-    protected abstract void appendBytes(String id, long offset, byte[] data);
+    protected abstract void appendBytes(UploadLock lock, long offset, byte[] data);
 
     @Override
-    public Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength) {
+    public Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength) {
+        String id = lock.uploadId();
         return findUploadInfo(id).chain(found -> {
             UploadInfo info = found.orElse(null);
             if (info == null) {
@@ -55,15 +58,16 @@ public abstract class BufferingUploadStore implements UploadStore {
             return data.collect().in(ByteArrayOutputStream::new, (out, buf) -> out.writeBytes(buf.getBytes()))
                     .onItem().transform(out -> {
                         byte[] bytes = out.toByteArray();
-                        staged.put(id, bytes);
+                        staged.put(lock, bytes);
                         return (long) bytes.length;
                     });
         });
     }
 
     @Override
-    public Uni<Void> commitChunk(String id, long offset, long bytesStaged) {
-        byte[] bytes = staged.remove(id);
+    public Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged) {
+        String id = lock.uploadId();
+        byte[] bytes = staged.remove(lock);
         if (bytes == null) {
             if (bytesStaged != 0) {
                 return Uni.createFrom().failure(new IllegalStateException(
@@ -80,21 +84,23 @@ public abstract class BufferingUploadStore implements UploadStore {
             // appendBytes is synchronous by design — this class exists for stores whose client
             // blocks — so it must not run on the event loop the body arrived on.
             return Uni.createFrom().<Void> item(() -> {
-                appendBytes(id, offset, data);
+                appendBytes(lock, offset, data);
                 return null;
             })
                     .runSubscriptionOn(Infrastructure.getDefaultWorkerPool())
                     .chain(() -> {
-                        info.setOffset(offset + data.length);
-                        info.setLastActivity(Instant.now());
-                        return updateUploadInfo(id, info);
+                        // On a copy: if the store refuses the update, the old record stays valid.
+                        UploadInfo advanced = UploadInfo.fromJson(info.toJson());
+                        advanced.setOffset(offset + data.length);
+                        advanced.setLastActivity(Instant.now());
+                        return updateUploadInfo(lock, advanced);
                     });
         });
     }
 
     @Override
-    public Uni<Void> abortChunk(String id, long offset) {
-        staged.remove(id);
+    public Uni<Void> abortChunk(UploadLock lock, long offset) {
+        staged.remove(lock);
         return Uni.createFrom().voidItem();
     }
 }

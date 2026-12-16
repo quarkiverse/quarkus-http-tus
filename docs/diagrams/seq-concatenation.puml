@@ -40,16 +40,16 @@ end
 alt every partial locked and complete
   K -> S : findUploadInfo(finalId)
   note right of K : re-read under the lock: a concurrent\nHEAD may already have finalized it
-  K -> S : concatenate(finalId, partialIds)
+  K -> S : concatenate(finalLock, partialLocks)
   S --> K : final offset == length
-  K -> S : discardUpload(p_i) for each, under the locks still held
+  K -> S : discardUpload(lock of p_i) for each, under the locks still held
   K -> E : concatenationCompleted(finalId, partialIds)
   K -> E : uploadCompleted(finalId)
   K --> R : true
 else not ready
   K --> R : false (nothing changed)
 end
-K -> S : releaseLock(p_i) for each, then releaseLock(finalId)
+K -> S : releaseLock(lock of p_i) for each, then releaseLock(finalLock)
 R --> C : 201 Created\nLocation: /tus/{finalId}
 
 == Later, if the final was created unfinished ==

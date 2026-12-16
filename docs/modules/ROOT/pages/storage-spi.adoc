@@ -21,20 +21,20 @@ public interface UploadStore {
     // Records — the framework builds them, the store persists them
     Uni<Optional<UploadInfo>> findUploadInfo(String id);
     Uni<String> createUpload(UploadInfo info);            // returns an id, never a URL
-    Uni<Void> updateUploadInfo(String id, UploadInfo info);
+    Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info);
 
     // Bytes — a staged write
-    Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength);
-    Uni<Void> commitChunk(String id, long offset, long bytesStaged);
-    Uni<Void> abortChunk(String id, long offset);
+    Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength);
+    Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged);
+    Uni<Void> abortChunk(UploadLock lock, long offset);
 
     // Concatenation — join sources into a final record the framework already created
-    Uni<Void> concatenate(String finalId, List<String> sourceIds);
+    Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks);
 
     // Lifecycle and locking
-    Uni<Boolean> discardUpload(String id);
-    Uni<Boolean> acquireLock(String id);
-    Uni<Void> releaseLock(String id);
+    Uni<Boolean> discardUpload(UploadLock lock);
+    Uni<Optional<UploadLock>> acquireLock(String id);     // empty if someone else holds it
+    Uni<Void> releaseLock(UploadLock lock);
 
     // Maintenance
     Uni<List<String>> cleanupExpiredUploads();
@@ -79,13 +79,24 @@ The framework holds the upload's lock around the whole sequence, computes the di
 
 `expectedLength` is the declared chunk length, or `-1` when there is none (chunked transfer encoding, or a length-less HTTP/2 body). The framework never stages a chunk it knows to be empty; a length-less body that turns out to be empty is staged as zero bytes and then aborted, not committed.
 
+=== Locks carry a token
+
+`acquireLock` returns an `UploadLock`: the upload's ID and a token that is different for every acquisition. The extension hands it back to each method that changes the upload.
+
+A store that expires locks needs the token. Suppose that request A stalls, and the store gives its lock to request B. A does not know that. When A continues, it commits, aborts or releases, and with only an ID the store could not tell A from B. With the token it can:
+
+* An operation with a lock that is not the upload's current one changes nothing and fails with `UploadLockLostException`. The extension answers the client with `423`.
+* `releaseLock` with such a lock does nothing.
+
+`UploadLock.create(id)` makes a lock with a random token. Two locks are equal if the ID and the token are equal. In memory, a `Map<String, UploadLock>` with `putIfAbsent(id, lock)` and `remove(id, lock)` is a complete implementation. In a database or in Redis, store the token and make it a condition of the write, for example `UPDATE ... WHERE id = ? AND lock_token = ?`.
+
 === Contract in brief
 
 * `stageChunk` at an offset that is not the upload's current one must fail with `OffsetMismatchException`. The framework has already validated it under the lock; a mismatch here means a request raced past validation, and writing there would overwrite acknowledged bytes.
 * Anything asked about an unknown id: `findUploadInfo` returns empty, `updateUploadInfo` is a no-op, `stageChunk`/`concatenate` fail with `UploadNotFoundException`, `discardUpload` returns `false`.
 * `abortChunk` is idempotent and safe to call when nothing was staged or when staging itself failed.
-* `concatenate(finalId, sourceIds)` fills a final upload the framework already created with `isFinalConcat=true` and `partialIds`; on success set its offset to its length, clear `isFinalConcat` and `partialIds`, persist. Leave the sources alone -- the framework discards them.
-* `discardUpload` just deletes: the framework holds the upload's lock whenever it calls it (DELETE takes the lock; a finished concatenation discards its partials under the locks it already holds), so the store neither takes nor checks the lock there. Your own cleanup (`cleanupExpiredUploads` and the hooks) must take the lock before deleting, so that it never removes an upload underneath an in-flight write.
+* `concatenate(finalLock, sourceLocks)` fills a final upload the framework already created with `isFinalConcat=true` and `partialIds`; on success set its offset to its length, clear `isFinalConcat` and `partialIds`, persist. Leave the sources alone -- the framework discards them.
+* `discardUpload` just deletes: the framework holds the upload's lock whenever it calls it (DELETE takes the lock; a finished concatenation discards its partials under the locks it already holds), so the store only checks it there. Your own cleanup (`cleanupExpiredUploads` and the hooks) must take the lock before deleting, so that it never removes an upload underneath an in-flight write.
 * A failure of `stageChunk` -- unknown id, stale offset, or a failure that came down the body stream (client gone, limit crossed) -- is a failure of the returned `Uni`, propagated as-is; never a synchronous throw, never wrapped. The framework decides the response from the failure's type. After the framework's `abortChunk`, the upload is exactly as it was.
 * The lock is held for the whole of `stageChunk`, i.e. for as long as the client takes to send the chunk. A store that expires abandoned locks must treat a lock as live while bytes are flowing (the bundled store refreshes it on every buffer) and give it a timeout longer than any pause a healthy client may make mid-chunk -- see `quarkus.http-tus.lock-timeout`.
 * The extension creates the store at application startup, on the main thread. Check your configuration and load your records in `@PostConstruct`: a failure there stops the application from starting.
@@ -108,18 +119,28 @@ If your backend appends whole byte arrays and you do not mind holding one chunk 
 public class MyStore extends BufferingUploadStore {
 
     private final Map<String, UploadInfo> records = new ConcurrentHashMap<>();
-    private final Set<String> locks = ConcurrentHashMap.newKeySet();
+    private final Map<String, UploadLock> locks = new ConcurrentHashMap<>();
 
     @Override public Uni<Optional<UploadInfo>> findUploadInfo(String id) { return Uni.createFrom().item(Optional.ofNullable(records.get(id))); }
     @Override public Uni<String> createUpload(UploadInfo info) { String id = UUID.randomUUID().toString(); records.put(id, info); return Uni.createFrom().item(id); }
-    @Override public Uni<Void> updateUploadInfo(String id, UploadInfo info) { records.computeIfPresent(id, (k, v) -> info); return Uni.createFrom().voidItem(); }
+    @Override public Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info) { if (records.containsKey(lock.uploadId())) { requireHeld(lock); records.put(lock.uploadId(), info); } return Uni.createFrom().voidItem(); }
 
-    @Override protected void appendBytes(String id, long offset, byte[] data) { /* write at offset, over whatever is there; runs on a worker */ }
-    @Override public Uni<Void> concatenate(String finalId, List<String> sourceIds) { /* join, then mark finalId complete */ }
+    @Override protected void appendBytes(UploadLock lock, long offset, byte[] data) { requireHeld(lock); /* write at offset, over whatever is there; runs on a worker */ }
+    @Override public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) { /* join, then mark the final upload complete */ }
 
-    @Override public Uni<Boolean> discardUpload(String id) { /* remove bytes + record; the caller holds the lock */ }
-    @Override public Uni<Boolean> acquireLock(String id) { return Uni.createFrom().item(locks.add(id)); }
-    @Override public Uni<Void> releaseLock(String id) { locks.remove(id); return Uni.createFrom().voidItem(); }
+    @Override public Uni<Boolean> discardUpload(UploadLock lock) { /* remove bytes + record */ }
+    @Override public Uni<Optional<UploadLock>> acquireLock(String id) {
+        UploadLock lock = UploadLock.create(id);
+        return Uni.createFrom().item(locks.putIfAbsent(id, lock) == null ? Optional.of(lock) : Optional.empty());
+    }
+    @Override public Uni<Void> releaseLock(UploadLock lock) { locks.remove(lock.uploadId(), lock); return Uni.createFrom().voidItem(); }
+
+    private void requireHeld(UploadLock lock) {
+        if (!lock.equals(locks.get(lock.uploadId()))) {
+            throw new UploadLockLostException(lock);
+        }
+    }
+
     @Override public Uni<List<String>> cleanupExpiredUploads() { /* remove records whose expiresAt is past */ }
 }
 ----
@@ -139,7 +160,8 @@ public class S3UploadStore implements UploadStore {
     @Inject S3AsyncClient s3;   // your dependency, not the extension's
 
     @Override
-    public Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength) {
+    public Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength) {
+        String id = lock.uploadId();
         return findUploadInfo(id).chain(found -> {
             UploadInfo info = found.orElse(null);
             if (info == null) {   // failures are failures of the Uni, never synchronous throws
@@ -160,18 +182,19 @@ public class S3UploadStore implements UploadStore {
     }
 
     @Override
-    public Uni<Void> commitChunk(String id, long offset, long bytesStaged) {
+    public Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged) {
+        // Check the lock.
         // Record the ETag against the part number, advance the offset, persist the record.
     }
 
     @Override
-    public Uni<Void> abortChunk(String id, long offset) {
+    public Uni<Void> abortChunk(UploadLock lock, long offset) {
         // Forget the pending ETag; the orphaned part is dropped when the multipart upload completes or aborts.
     }
 
     @Override
-    public Uni<Void> concatenate(String finalId, List<String> sourceIds) {
-        // UploadPartCopy each source into finalId's multipart upload, then complete it.
+    public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) {
+        // UploadPartCopy each source into the final upload's multipart upload, then complete it.
     }
 
     // records, discard, locks, cleanup ...
@@ -233,7 +256,7 @@ class MyStoreContractTest extends AbstractUploadStoreContractTest {
 }
 ----
 
-The tests cover record round-trips, the form of the IDs, stage-does-not-advance, commit-advances-exactly, abort-leaves-nothing, stale-offset rejection, unknown-id behaviour, multi-buffer, zero-length and failing-stream stages, concatenation and its retry, discard under the caller's lock, lock exclusivity, and expiry cleanup that leaves locked uploads alone. The local file store and the S3 sample pass it. Override `timeout()` if your backend needs more than 10 seconds for one call.
+The tests cover record round-trips, the form of the IDs, stage-does-not-advance, commit-advances-exactly, abort-leaves-nothing, stale-offset rejection, unknown-id behaviour, multi-buffer, zero-length and failing-stream stages, concatenation and its retry, discard under the caller's lock, lock exclusivity, operations with a lost lock, and expiry cleanup that leaves locked uploads alone. The local file store and the S3 sample pass it. Override `timeout()` if your backend needs more than 10 seconds for one call.
 
 == Default Local File Store
 
