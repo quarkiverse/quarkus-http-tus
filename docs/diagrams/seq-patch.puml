@@ -1,14 +1,17 @@
 @startuml seq-patch
+!include https://quarkus.io/assets/plantuml/themes/puml-theme-quarkus.puml
+skinparam dpi 96
 title Code level — create, then one PATCH through the staged write
 skinparam sequenceMessageAlign center
+hide stereotype
 actor "Upload client" as C
-participant "Request filters" as F
-participant "TusUploadResource" as R
-participant "TusUploadAuthorizer" as A
-participant "UploadWriter" as W
-participant "UploadStore" as S
-participant "UploadEvents" as E
-participant "Your observers /\nTusSseEventBridge" as O
+participant "Request filters" as F <<frontend>>
+participant "TusUploadResource" as R <<frontend>>
+participant "TusUploadAuthorizer" as A <<frontend>>
+participant "UploadWriter" as W <<frontend>>
+participant "UploadStore" as S <<frontend>>
+participant "UploadEvents" as E <<frontend>>
+participant "Your observers /\nTusSseEventBridge" as O <<application>>
 
 == Creation ==
 C -> F : POST /tus\nUpload-Length, Upload-Metadata
@@ -47,7 +50,7 @@ alt checksum matches (or none sent)
   W -> S : commitChunk(id, offset, staged)
   S --> W : offset advanced, record persisted
   W -> E : chunkReceived(id, size, newOffset)
-  E -> O : TusChunkReceivedEvent → SSE progress
+  E -> O : TusChunkReceivedEvent, SSE progress
   W --> R : newOffset
   opt newOffset == Upload-Length
     R -> E : uploadCompleted(id, info)

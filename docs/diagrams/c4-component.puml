@@ -1,5 +1,8 @@
 @startuml c4-component
+!include https://quarkus.io/assets/plantuml/themes/puml-theme-quarkus.puml
+skinparam dpi 96
 !include <C4/C4_Component>
+!include style-c4.iuml
 title Components — the quarkus-http-tus server runtime
 
 Person(uploader, "Upload client")

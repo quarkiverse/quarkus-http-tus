@@ -1,11 +1,14 @@
 @startuml seq-client-resume
+!include https://quarkus.io/assets/plantuml/themes/puml-theme-quarkus.puml
+skinparam dpi 96
 title Code level — quarkus-http-tus-client: resumable upload with a HEAD resync
 skinparam sequenceMessageAlign center
-participant "Your code" as U
-participant "TusClient" as H
-participant "TusProtocolClient" as P
-participant "UploadSource" as F
-participant "TUS server" as T
+hide stereotype
+participant "Your code" as U <<application>>
+participant "TusClient" as H <<frontend>>
+participant "TusProtocolClient" as P <<frontend>>
+participant "UploadSource" as F <<application>>
+participant "TUS server" as T <<application>>
 
 U -> H : upload(TusUploadRequest)
 H -> P : capabilities()

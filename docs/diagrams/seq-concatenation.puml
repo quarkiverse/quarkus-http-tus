@@ -1,11 +1,14 @@
 @startuml seq-concatenation
+!include https://quarkus.io/assets/plantuml/themes/puml-theme-quarkus.puml
+skinparam dpi 96
 title Code level — parallel upload via concatenation
 skinparam sequenceMessageAlign center
+hide stereotype
 actor "Upload client" as C
-participant "TusUploadResource" as R
-participant "UploadConcatenator" as K
-participant "UploadStore" as S
-participant "UploadEvents" as E
+participant "TusUploadResource" as R <<frontend>>
+participant "UploadConcatenator" as K <<frontend>>
+participant "UploadStore" as S <<frontend>>
+participant "UploadEvents" as E <<frontend>>
 
 == Partials, uploaded concurrently ==
 loop for each part, in parallel

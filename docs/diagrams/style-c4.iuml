@@ -1,0 +1,11 @@
+' The colours of the Quarkus theme for the C4 elements, which do not follow skinparam.
+UpdateElementStyle("person", $bgColor="#1A3A5C", $fontColor="#FFFFFF", $borderColor="#091313")
+UpdateElementStyle("external_person", $bgColor="#F0EDE8", $fontColor="#091313", $borderColor="#9E9A95")
+UpdateElementStyle("system", $bgColor="#4695EB", $fontColor="#FFFFFF", $borderColor="#1A3A5C")
+UpdateElementStyle("external_system", $bgColor="#F0EDE8", $fontColor="#091313", $borderColor="#9E9A95")
+UpdateElementStyle("container", $bgColor="#4695EB", $fontColor="#FFFFFF", $borderColor="#1A3A5C")
+UpdateElementStyle("external_container", $bgColor="#F0EDE8", $fontColor="#091313", $borderColor="#9E9A95")
+UpdateElementStyle("component", $bgColor="#D6E6FA", $fontColor="#1A3A5C", $borderColor="#1A3A5C")
+UpdateElementStyle("external_component", $bgColor="#F0EDE8", $fontColor="#091313", $borderColor="#9E9A95")
+UpdateBoundaryStyle($fontColor="#1A3A5C", $borderColor="#1A3A5C")
+UpdateRelStyle($textColor="#555555", $lineColor="#FF004A")
