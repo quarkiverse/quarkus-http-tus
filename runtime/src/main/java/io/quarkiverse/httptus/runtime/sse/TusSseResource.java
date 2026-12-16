@@ -14,11 +14,11 @@ import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.sse.Sse;
 import jakarta.ws.rs.sse.SseEventSink;
 
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.runtime.TusUploadAuthorizer;
 import io.quarkiverse.httptus.runtime.TusUtils;
+import io.quarkiverse.httptus.runtime.config.TusBuildTimeConfig;
 import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Uni;
@@ -29,8 +29,8 @@ public class TusSseResource {
 
     private static final Logger LOG = Logger.getLogger(TusSseResource.class);
 
-    @ConfigProperty(name = "quarkus.http-tus.sse-enabled", defaultValue = "true")
-    boolean sseEnabled;
+    @Inject
+    TusBuildTimeConfig buildTimeConfig;
 
     @Inject
     TusSseStreams sseService;
@@ -55,7 +55,7 @@ public class TusSseResource {
             @PathParam("uploadId") String uploadId,
             @Context SecurityContext securityContext,
             @Context SseEventSink eventSink) {
-        if (!sseEnabled) {
+        if (!buildTimeConfig.sseEnabled()) {
             throw new NotFoundException();
         }
         if (!TusUtils.isValidUuid(uploadId)) {

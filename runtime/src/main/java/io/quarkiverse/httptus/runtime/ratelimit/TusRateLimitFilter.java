@@ -8,9 +8,8 @@ import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 
-import org.eclipse.microprofile.config.inject.ConfigProperty;
-
 import io.quarkiverse.httptus.runtime.TusUtils;
+import io.quarkiverse.httptus.runtime.config.TusBuildTimeConfig;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.RoutingContext;
@@ -19,8 +18,8 @@ import io.vertx.ext.web.RoutingContext;
 @Priority(Priorities.USER + 1)
 public class TusRateLimitFilter implements ContainerRequestFilter {
 
-    @ConfigProperty(name = "quarkus.http-tus.rate-limit-enabled", defaultValue = "false")
-    boolean rateLimitEnabled;
+    @Inject
+    TusBuildTimeConfig buildTimeConfig;
 
     @Inject
     TusRateLimitService rateLimitService;
@@ -30,7 +29,7 @@ public class TusRateLimitFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext requestContext) {
-        if (!rateLimitEnabled) {
+        if (!buildTimeConfig.rateLimitEnabled()) {
             return;
         }
 

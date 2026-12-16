@@ -1,15 +1,15 @@
 package io.quarkiverse.httptus.client.runtime;
 
-import io.quarkiverse.httptus.client.TusRequestCustomizer;
-import io.quarkiverse.httptus.client.TusHttpClientCustomizer;
-import io.quarkiverse.httptus.client.TusClientOptions;
-import io.quarkiverse.httptus.client.TusClient;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 
+import io.quarkiverse.httptus.client.TusClient;
+import io.quarkiverse.httptus.client.TusClientOptions;
+import io.quarkiverse.httptus.client.TusHttpClientCustomizer;
+import io.quarkiverse.httptus.client.TusRequestCustomizer;
 import io.quarkiverse.httptus.client.runtime.config.TusClientRuntimeConfig;
 import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Vertx;
@@ -61,7 +61,7 @@ public class TusClientProducer {
      */
     void validateConfig(@Observes StartupEvent event, TusClientRuntimeConfig config) {
         try {
-            TusClientOptions.builder("http://localhost").chunkSize(config.chunkSize()).build();
+            TusClientOptions.builder("http://localhost").chunkSize(config.chunkSize().asLongValue()).build();
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Invalid quarkus.http-tus.client.chunk-size: " + e.getMessage(), e);
         }
@@ -85,7 +85,7 @@ public class TusClientProducer {
         }
 
         TusClientOptions.Builder builder = TusClientOptions.builder(config.url().get())
-                .chunkSize(config.chunkSize())
+                .chunkSize(config.chunkSize().asLongValue())
                 .maxRetries(config.maxRetries())
                 .retryBackoff(config.retryBackoff())
                 .retryBackoffMax(config.retryBackoffMax())

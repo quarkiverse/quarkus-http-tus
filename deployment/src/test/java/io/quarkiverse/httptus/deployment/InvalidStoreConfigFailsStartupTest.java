@@ -16,12 +16,12 @@ public class InvalidStoreConfigFailsStartupTest {
 
     @RegisterExtension
     static final QuarkusExtensionTest TEST = new QuarkusExtensionTest()
-            .overrideConfigKey("quarkus.http-tus.lock-timeout-seconds", "-1")
+            .overrideConfigKey("quarkus.http-tus.lock-timeout", "-1S")
             .assertException(e -> {
                 Throwable cause = e;
                 boolean found = false;
                 while (cause != null) {
-                    found |= String.valueOf(cause.getMessage()).contains("lock-timeout-seconds");
+                    found |= String.valueOf(cause.getMessage()).contains("quarkus.http-tus.lock-timeout ");
                     cause = cause.getCause();
                 }
                 assertTrue(found, "unexpected startup failure: " + e);

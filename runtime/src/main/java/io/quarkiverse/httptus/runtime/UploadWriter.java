@@ -10,8 +10,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadNotFoundException;
 import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Uni;
@@ -59,11 +59,11 @@ public class UploadWriter {
         // check only runs when a Content-Length is present. Kind.MAX_SIZE (413) rather than
         // Kind.ENTITY_LENGTH (409): this is the server's own cap, not the client breaking a length
         // it already agreed to.
-        long remaining = entityLength >= 0 ? entityLength - offset : tusRuntimeConfig.maxSize() - offset;
+        long remaining = entityLength >= 0 ? entityLength - offset : tusRuntimeConfig.maxSize().asLongValue() - offset;
         ChunkLimitExceededException.Kind remainingKind = entityLength >= 0
                 ? ChunkLimitExceededException.Kind.ENTITY_LENGTH
                 : ChunkLimitExceededException.Kind.MAX_SIZE;
-        ChunkStream stream = new ChunkStream(routingContext, digest, tusRuntimeConfig.maxChunkSize(), remaining,
+        ChunkStream stream = new ChunkStream(routingContext, digest, tusRuntimeConfig.maxChunkSize().asLongValue(), remaining,
                 remainingKind);
         streamRef.set(stream);
         // Completion is a transition, decided once: only the commit that reaches the declared

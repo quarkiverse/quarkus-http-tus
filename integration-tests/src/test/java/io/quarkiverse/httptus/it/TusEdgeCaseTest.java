@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -22,10 +23,10 @@ import org.junit.jupiter.api.Test;
 
 import io.quarkiverse.httptus.runtime.UploadProgressService;
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.spi.UploadInfo;
-import io.quarkiverse.httptus.spi.OffsetMismatchException;
-import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkiverse.httptus.runtime.store.LocalFileUploadStore;
+import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.mutiny.Multi;
 import io.vertx.core.buffer.Buffer;
@@ -648,7 +649,7 @@ class TusEdgeCaseTest {
                 .when().post("/tus")
                 .then().statusCode(201)
                 .extract().header("Location");
-        long tooBig = tusRuntimeConfig.maxChunkSize() + 1;
+        long tooBig = tusRuntimeConfig.maxChunkSize().asLongValue() + 1;
         io.vertx.mutiny.core.http.HttpClient client = vertx.createHttpClient(new io.vertx.core.http.HttpClientOptions()
                 .setProtocolVersion(io.vertx.core.http.HttpVersion.HTTP_2)
                 .setHttp2ClearTextUpgrade(false));
@@ -857,7 +858,7 @@ class TusEdgeCaseTest {
             var info = Stores.find(uploadStore, uploadId).orElseThrow();
             info.setLastActivity(Instant.now().minus(7, ChronoUnit.HOURS));
 
-            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(6));
+            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(Duration.ofHours(6)));
             assertTrue(cleaned.contains(uploadId), "Stale upload should be cleaned up");
             assertTrue(Stores.find(uploadStore, uploadId).isEmpty(), "Upload should be removed");
         }
@@ -870,7 +871,7 @@ class TusEdgeCaseTest {
             String uploadId = extractId(location);
 
             // lastActivity is set at creation time (recent), so should survive
-            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(6));
+            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(Duration.ofHours(6)));
             assertFalse(cleaned.contains(uploadId), "Active upload should NOT be cleaned up");
             assertTrue(Stores.find(uploadStore, uploadId).isPresent(), "Upload should still exist");
 
@@ -900,7 +901,7 @@ class TusEdgeCaseTest {
             var info = Stores.find(uploadStore, uploadId).orElseThrow();
             info.setLastActivity(Instant.now().minus(7, ChronoUnit.HOURS));
 
-            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(6));
+            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(Duration.ofHours(6)));
             assertFalse(cleaned.contains(uploadId), "Completed upload should NOT be cleaned up as stale");
 
             // Clean up
@@ -917,7 +918,7 @@ class TusEdgeCaseTest {
             var info = Stores.find(uploadStore, uploadId).orElseThrow();
             info.setLastActivity(Instant.now().minus(7, ChronoUnit.HOURS));
 
-            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(0));
+            List<String> cleaned = Stores.await(localStore.cleanupStaleUploads(Duration.ofHours(0)));
             assertTrue(cleaned.isEmpty(), "Stale cleanup with 0 hours should do nothing");
             assertTrue(Stores.find(uploadStore, uploadId).isPresent(), "Upload should still exist");
 

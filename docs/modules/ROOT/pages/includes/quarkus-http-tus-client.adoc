@@ -36,7 +36,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Chunk size for uploads in bytes.
+Chunk size for uploads.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -46,8 +46,8 @@ ifndef::add-copy-button-to-env-var[]
 Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_CHUNK_SIZE+++`
 endif::add-copy-button-to-env-var[]
 --
-|long
-|`+++10485760+++`
+|MemorySize link:#memory-size-note-anchor-quarkus-http-tus-client_quarkus-http-tus[icon:question-circle[title=More information about the MemorySize format]]
+|`+++10M+++`
 
 a| [[quarkus-http-tus-client_quarkus-http-tus-client-checksum-algorithm]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-checksum-algorithm[`+++quarkus.http-tus.client.checksum-algorithm+++`]##
 ifdef::add-copy-button-to-config-props[]
@@ -217,3 +217,13 @@ In other cases, the simplified format is translated to the `java.time.Duration` 
 * If the value is a number followed by `d`, it is prefixed with `P`.
 ====
 endif::no-duration-note[]
+ifndef::no-memory-size-note[]
+[NOTE]
+[id=memory-size-note-anchor-quarkus-http-tus-client_quarkus-http-tus]
+.About the MemorySize format
+====
+A size configuration option recognizes strings in this format (shown as a regular expression): `[0-9]+[KkMmGgTtPpEeZzYy]?`.
+
+If no suffix is given, assume bytes.
+====
+endif::no-memory-size-note[]

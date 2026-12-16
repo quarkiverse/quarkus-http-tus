@@ -3,13 +3,14 @@ package io.quarkiverse.httptus.runtime;
 import java.util.Locale;
 import java.util.Set;
 
+import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 
-import org.eclipse.microprofile.config.inject.ConfigProperty;
+import io.quarkiverse.httptus.runtime.config.TusBuildTimeConfig;
 
 /**
  * Applies the {@code X-HTTP-Method-Override} header required by the TUS core protocol, so
@@ -27,15 +28,12 @@ public class TusMethodOverrideFilter implements ContainerRequestFilter {
 
     private static final Set<String> ALLOWED_METHODS = Set.of("GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS");
 
-    @ConfigProperty(name = "quarkus.http-tus.method-override-enabled", defaultValue = "true")
-    boolean methodOverrideEnabled;
-
-    @ConfigProperty(name = "quarkus.http-tus.version", defaultValue = "1.0.0")
-    String tusVersion;
+    @Inject
+    TusBuildTimeConfig buildTimeConfig;
 
     @Override
     public void filter(ContainerRequestContext requestContext) {
-        if (!methodOverrideEnabled) {
+        if (!buildTimeConfig.methodOverrideEnabled()) {
             return;
         }
 
@@ -54,7 +52,7 @@ public class TusMethodOverrideFilter implements ContainerRequestFilter {
         if (!ALLOWED_METHODS.contains(method)) {
             requestContext.abortWith(
                     Response.status(Response.Status.BAD_REQUEST)
-                            .header("Tus-Resumable", tusVersion)
+                            .header("Tus-Resumable", TusUploadResource.TUS_VERSION)
                             .entity("Unsupported X-HTTP-Method-Override value: " + override)
                             .build());
             return;

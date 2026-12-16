@@ -11,9 +11,9 @@ import jakarta.ws.rs.sse.SseEventSink;
 
 import org.jboss.logging.Logger;
 
-import io.quarkiverse.httptus.sse.TusSseService;
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
 import io.quarkiverse.httptus.runtime.model.UploadProgress;
+import io.quarkiverse.httptus.sse.TusSseService;
 import io.vertx.core.Vertx;
 
 @ApplicationScoped
@@ -176,7 +176,7 @@ public class TusSseStreams implements TusSseService {
             unregisterUpload(uploadId);
             return;
         }
-        long timer = vertx.setTimer(config.sseHoldOpenTimeoutSeconds() * 1000, id -> {
+        long timer = vertx.setTimer(config.sseHoldOpenTimeout().toMillis(), id -> {
             LOG.debugf("Hold-open backstop closing SSE stream for upload %s", uploadId);
             finish(uploadId);
         });

@@ -7,11 +7,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -26,8 +25,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadNotFoundException;
 import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkiverse.httptus.spi.UploadStoreException;
@@ -103,7 +102,7 @@ public class LocalFileUploadStore implements UploadStore {
     @PostConstruct
     void init() {
         this.uploadBaseDir = Path.of(tusRuntimeConfig.store().local().uploadDir()).normalize();
-        this.lockTimeoutMs = TimeUnit.SECONDS.toMillis(tusRuntimeConfig.lockTimeoutSeconds());
+        this.lockTimeoutMs = tusRuntimeConfig.lockTimeout().toMillis();
         try {
             Files.createDirectories(uploadBaseDir);
             LOG.infof("TUS uploads dir: %s", uploadBaseDir);
@@ -115,23 +114,22 @@ public class LocalFileUploadStore implements UploadStore {
             throw new RuntimeException("TUS uploads directory is not writable: " + uploadBaseDir);
         }
 
-        if (tusRuntimeConfig.lockTimeoutSeconds() < 0) {
-            throw new RuntimeException("quarkus.http-tus.lock-timeout-seconds must not be negative (0 disables reclamation): "
-                    + tusRuntimeConfig.lockTimeoutSeconds());
+        if (tusRuntimeConfig.lockTimeout().isNegative()) {
+            throw new RuntimeException("quarkus.http-tus.lock-timeout must not be negative (0 disables reclamation): "
+                    + tusRuntimeConfig.lockTimeout());
         }
-        if (tusRuntimeConfig.expirationHours() < 0) {
-            throw new RuntimeException("quarkus.http-tus.expiration-hours must not be negative (0 disables expiry): "
-                    + tusRuntimeConfig.expirationHours());
-        }
-
-        if (tusRuntimeConfig.maxChunkSize() > tusRuntimeConfig.maxSize()) {
-            throw new RuntimeException("quarkus.http-tus.max-chunk-size (" + tusRuntimeConfig.maxChunkSize()
-                    + ") must not exceed quarkus.http-tus.max-size (" + tusRuntimeConfig.maxSize() + ")");
+        if (tusRuntimeConfig.expiration().isNegative()) {
+            throw new RuntimeException("quarkus.http-tus.expiration must not be negative (0 disables expiry): "
+                    + tusRuntimeConfig.expiration());
         }
 
-        String[] algorithms = tusRuntimeConfig.checksumAlgorithms().split(",");
+        if (tusRuntimeConfig.maxChunkSize().asLongValue() > tusRuntimeConfig.maxSize().asLongValue()) {
+            throw new RuntimeException("quarkus.http-tus.max-chunk-size (" + tusRuntimeConfig.maxChunkSize().asLongValue()
+                    + ") must not exceed quarkus.http-tus.max-size (" + tusRuntimeConfig.maxSize().asLongValue() + ")");
+        }
+
         Set<String> supported = Set.of("sha1", "md5", "sha256");
-        for (String alg : algorithms) {
+        for (String alg : tusRuntimeConfig.checksumAlgorithms()) {
             String trimmed = alg.trim().toLowerCase();
             if (!trimmed.isEmpty() && !supported.contains(trimmed)) {
                 LOG.warnf("Unsupported checksum algorithm configured: '%s' (supported: %s)", trimmed, supported);
@@ -714,16 +712,16 @@ public class LocalFileUploadStore implements UploadStore {
      * Removes incomplete uploads that have had no activity for the given number of hours.
      */
     @Override
-    public Uni<List<String>> cleanupStaleUploads(long staleHours) {
-        return blocking(() -> cleanupStaleUploadsNow(staleHours));
+    public Uni<List<String>> cleanupStaleUploads(Duration inactivity) {
+        return blocking(() -> cleanupStaleUploadsNow(inactivity));
     }
 
-    private List<String> cleanupStaleUploadsNow(long staleHours) {
-        if (staleHours <= 0) {
+    private List<String> cleanupStaleUploadsNow(Duration inactivity) {
+        if (!inactivity.isPositive()) {
             return List.of();
         }
 
-        Instant cutoff = Instant.now().minus(staleHours, ChronoUnit.HOURS);
+        Instant cutoff = Instant.now().minus(inactivity);
         List<String> staleIds = new ArrayList<>();
 
         for (Map.Entry<String, UploadInfo> entry : uploads.entrySet()) {

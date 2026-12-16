@@ -1,6 +1,5 @@
 package io.quarkiverse.httptus.runtime;
 
-import io.quarkiverse.httptus.TusMetadata;
 import static jakarta.ws.rs.core.Response.Status.*;
 
 import java.security.MessageDigest;
@@ -24,9 +23,10 @@ import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.logging.Logger;
 
+import io.quarkiverse.httptus.TusMetadata;
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadNotFoundException;
 import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Multi;
@@ -51,10 +51,12 @@ public class TusUploadResource {
 
     /**
      * The path the TUS endpoints are actually mounted at. JAX-RS requires a compile-time
-     * constant here, so {@code quarkus.http-tus.path} cannot move the endpoints; a build step
-     * rejects any other configured value rather than letting the two drift apart.
+     * constant here, so the path is not configurable.
      */
     public static final String TUS_PATH = "/tus";
+
+    /** The protocol version this extension implements. */
+    public static final String TUS_VERSION = "1.0.0";
 
     private static final Logger LOG = Logger.getLogger(TusUploadResource.class);
 
@@ -85,11 +87,11 @@ public class TusUploadResource {
     @APIResponse(responseCode = "204", description = "Server capabilities returned in headers")
     public Response options() {
         return Response.noContent()
-                .header("Tus-Resumable", tusRuntimeConfig.version())
-                .header("Tus-Version", tusRuntimeConfig.version())
-                .header("Tus-Max-Size", tusRuntimeConfig.maxSize())
-                .header("Tus-Extension", tusRuntimeConfig.extensions())
-                .header("Tus-Checksum-Algorithm", tusRuntimeConfig.checksumAlgorithms())
+                .header("Tus-Resumable", TUS_VERSION)
+                .header("Tus-Version", TUS_VERSION)
+                .header("Tus-Max-Size", tusRuntimeConfig.maxSize().asLongValue())
+                .header("Tus-Extension", String.join(",", tusRuntimeConfig.extensions()))
+                .header("Tus-Checksum-Algorithm", String.join(",", tusRuntimeConfig.checksumAlgorithms()))
                 .build();
     }
 
@@ -106,9 +108,9 @@ public class TusUploadResource {
             @HeaderParam("Tus-Resumable") String tusResumable,
             @Context SecurityContext securityContext) {
 
-        if (tusResumable == null || !tusResumable.equals(tusRuntimeConfig.version())) {
+        if (tusResumable == null || !tusResumable.equals(TUS_VERSION)) {
             return Uni.createFrom().item(Response.status(412)
-                    .header("Tus-Version", tusRuntimeConfig.version())
+                    .header("Tus-Version", TUS_VERSION)
                     .build());
         }
 
@@ -210,10 +212,10 @@ public class TusUploadResource {
             String uploadMetadata, Integer uploadDeferLength, Long contentLength,
             SecurityContext securityContext, RoutingContext routingContext,
             AtomicReference<ChunkStream> stream) {
-        if (tusResumable == null || !tusResumable.equals(tusRuntimeConfig.version())) {
+        if (tusResumable == null || !tusResumable.equals(TUS_VERSION)) {
             return Uni.createFrom().item(Response.status(412)
-                    .header("Tus-Version", tusRuntimeConfig.version())
-                    .entity("Tus-Resumable header is required and must be " + tusRuntimeConfig.version())
+                    .header("Tus-Version", TUS_VERSION)
+                    .entity("Tus-Resumable header is required and must be " + TUS_VERSION)
                     .build());
         }
 
@@ -236,12 +238,12 @@ public class TusUploadResource {
         }
 
         long uploadSize = isDeferredLength ? -1 : uploadLength;
-        if (!isDeferredLength && (uploadSize < 0 || uploadSize > tusRuntimeConfig.maxSize())) {
+        if (!isDeferredLength && (uploadSize < 0 || uploadSize > tusRuntimeConfig.maxSize().asLongValue())) {
             return Uni.createFrom().item(tus(REQUEST_ENTITY_TOO_LARGE).build());
         }
 
         UploadInfo info = UploadRecords.newUpload(uploadSize, uploadMetadata, isPartial, isDeferredLength,
-                currentUserId, tusRuntimeConfig.expirationHours());
+                currentUserId, tusRuntimeConfig.expiration());
         final long size = uploadSize;
         final boolean deferred = isDeferredLength;
         final boolean partial = isPartial;
@@ -305,7 +307,7 @@ public class TusUploadResource {
                     .entity("Content-Type must be " + OFFSET_OCTET_STREAM + " for creation-with-upload")
                     .build());
         }
-        if (contentLength != null && contentLength > tusRuntimeConfig.maxChunkSize()) {
+        if (contentLength != null && contentLength > tusRuntimeConfig.maxChunkSize().asLongValue()) {
             return discard(uploadId).replaceWith(() -> tus(REQUEST_ENTITY_TOO_LARGE)
                     .entity("Chunk size exceeds maximum allowed size").build());
         }
@@ -418,13 +420,13 @@ public class TusUploadResource {
                         totalLength += partial.getEntityLength();
                     }
 
-                    if (totalLength > tusRuntimeConfig.maxSize()) {
+                    if (totalLength > tusRuntimeConfig.maxSize().asLongValue()) {
                         return Uni.createFrom().item(tus(REQUEST_ENTITY_TOO_LARGE)
                                 .entity("Concatenated upload would exceed the maximum size").build());
                     }
 
                     UploadInfo finalInfo = UploadRecords.newFinalConcat(totalLength, uploadMetadata, currentUserId,
-                            List.of(ids), uploadConcatHeader, tusRuntimeConfig.expirationHours());
+                            List.of(ids), uploadConcatHeader, tusRuntimeConfig.expiration());
                     final boolean ready = allPartialsComplete;
                     return uploadStore.createUpload(finalInfo)
                             .onFailure().recoverWithUni(e -> {
@@ -490,10 +492,10 @@ public class TusUploadResource {
     private Uni<Response> doPatch(String uploadID, String tusResumable, Long uploadOffset, Long contentLength,
             String uploadChecksum, Long uploadLength, RoutingContext routingContext,
             SecurityContext securityContext, AtomicReference<ChunkStream> stream) {
-        if (tusResumable == null || !tusResumable.equals(tusRuntimeConfig.version())) {
+        if (tusResumable == null || !tusResumable.equals(TUS_VERSION)) {
             return Uni.createFrom().item(Response.status(412)
-                    .header("Tus-Version", tusRuntimeConfig.version())
-                    .entity("Tus-Resumable header is required and must be " + tusRuntimeConfig.version())
+                    .header("Tus-Version", TUS_VERSION)
+                    .entity("Tus-Resumable header is required and must be " + TUS_VERSION)
                     .build());
         }
 
@@ -526,7 +528,7 @@ public class TusUploadResource {
                         .entity("Cannot patch a final concatenated upload").build());
             }
 
-            if (contentLength != null && contentLength > tusRuntimeConfig.maxChunkSize()) {
+            if (contentLength != null && contentLength > tusRuntimeConfig.maxChunkSize().asLongValue()) {
                 return Uni.createFrom().item(tus(REQUEST_ENTITY_TOO_LARGE)
                         .entity("Chunk size exceeds maximum allowed size").build());
             }
@@ -592,7 +594,7 @@ public class TusUploadResource {
             boolean lengthStillDeferred = info.isDeferredLength() && info.getEntityLength() < 0;
             Uni<Boolean> stillDeferred;
             if (uploadLength != null && lengthStillDeferred) {
-                if (uploadLength < 0 || uploadLength > tusRuntimeConfig.maxSize()) {
+                if (uploadLength < 0 || uploadLength > tusRuntimeConfig.maxSize().asLongValue()) {
                     return Uni.createFrom().item(tus(BAD_REQUEST).entity("Failed to set upload length").build());
                 }
                 // Bytes already stored past the declared length contradict it; the record is
@@ -653,7 +655,7 @@ public class TusUploadResource {
                 // directly against the running offset instead, the same limit and same 413 the
                 // declared-length paths already use.
                 if (deferred && contentLength != null
-                        && !fitsWithin(contentLength, uploadOffset, tusRuntimeConfig.maxSize())) {
+                        && !fitsWithin(contentLength, uploadOffset, tusRuntimeConfig.maxSize().asLongValue())) {
                     return Uni.createFrom().item(
                             tus(REQUEST_ENTITY_TOO_LARGE).entity("Upload exceeds maximum allowed size").build());
                 }
@@ -760,7 +762,7 @@ public class TusUploadResource {
         if (request.isEnded()) {
             return;
         }
-        if (contentLength != null && contentLength > tusRuntimeConfig.maxChunkSize()) {
+        if (contentLength != null && contentLength > tusRuntimeConfig.maxChunkSize().asLongValue()) {
             if (TusUtils.isMultiplexed(request.version())) {
                 // A reset with no error after a complete response tells the client to stop sending (RFC 9113, 8.1).
                 routingContext.response().endHandler(v -> routingContext.response().reset());
@@ -783,9 +785,9 @@ public class TusUploadResource {
             @PathParam("uploadID") String uploadID,
             @HeaderParam("Tus-Resumable") String tusResumable,
             @Context SecurityContext securityContext) {
-        if (tusResumable == null || !tusResumable.equals(tusRuntimeConfig.version())) {
+        if (tusResumable == null || !tusResumable.equals(TUS_VERSION)) {
             return Uni.createFrom().item(Response.status(412)
-                    .header("Tus-Version", tusRuntimeConfig.version())
+                    .header("Tus-Version", TUS_VERSION)
                     .build());
         }
 
@@ -840,11 +842,11 @@ public class TusUploadResource {
     }
 
     private Response.ResponseBuilder tus(Response.Status status) {
-        return Response.status(status).header("Tus-Resumable", tusRuntimeConfig.version());
+        return Response.status(status).header("Tus-Resumable", TUS_VERSION);
     }
 
     private Response.ResponseBuilder tus(int status) {
-        return Response.status(status).header("Tus-Resumable", tusRuntimeConfig.version());
+        return Response.status(status).header("Tus-Resumable", TUS_VERSION);
     }
 
     private static boolean isExpired(UploadInfo info) {
@@ -870,7 +872,7 @@ public class TusUploadResource {
         if (algorithm == null || algorithm.isBlank()) {
             return false;
         }
-        for (String supported : tusRuntimeConfig.checksumAlgorithms().split(",")) {
+        for (String supported : tusRuntimeConfig.checksumAlgorithms()) {
             if (supported.trim().equalsIgnoreCase(algorithm.trim())) {
                 return true;
             }

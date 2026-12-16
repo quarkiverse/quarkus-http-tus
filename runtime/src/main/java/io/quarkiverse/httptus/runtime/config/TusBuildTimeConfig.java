@@ -4,6 +4,7 @@ import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
+import io.smallrye.config.WithName;
 
 @ConfigMapping(prefix = "quarkus.http-tus")
 @ConfigRoot(phase = ConfigPhase.BUILD_AND_RUN_TIME_FIXED)
@@ -36,8 +37,10 @@ public interface TusBuildTimeConfig {
     boolean methodOverrideEnabled();
 
     /**
-     * URL path for TUS endpoints.
+     * Whether a readiness check for the upload store is registered when the SmallRye Health extension
+     * is present.
      */
-    @WithDefault("/tus")
-    String path();
+    @WithName("health.enabled")
+    @WithDefault("true")
+    boolean healthEnabled();
 }

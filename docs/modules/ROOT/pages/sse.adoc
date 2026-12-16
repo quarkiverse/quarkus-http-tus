@@ -108,7 +108,7 @@ A subscriber that connects mid-upload receives the current state at once. The st
 
 == Custom Events
 
-The `TusSseService` bean exposes a method for sending custom events to connected clients:
+The `io.quarkiverse.httptus.sse.TusSseService` bean has a method for sending custom events to connected clients:
 
 [source,java]
 ----
@@ -158,7 +158,7 @@ void onCompleted(@Observes TusUploadCompletedEvent event) {
 }
 ----
 
-If `finish` never comes, the server closes the stream anyway after `quarkus.http-tus.sse-hold-open-timeout-seconds` (default 300), counted from the completion event, so an abandoned pipeline cannot leak the connection. `finish` is idempotent and harmless on an upload that was never held open. A client should therefore treat the stream's closure -- not the `complete` event -- as the end of the story:
+If `finish` never comes, the server closes the stream anyway after `quarkus.http-tus.sse-hold-open-timeout` (default 5 minutes), counted from the completion event, so an abandoned pipeline cannot leak the connection. `finish` is idempotent and harmless on an upload that was never held open. A client should therefore treat the stream's closure -- not the `complete` event -- as the end of the story:
 
 [source,javascript]
 ----

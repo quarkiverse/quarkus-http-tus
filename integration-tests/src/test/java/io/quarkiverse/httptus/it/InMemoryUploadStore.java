@@ -13,8 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Alternative;
 
-import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.BufferingUploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadNotFoundException;
 import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Uni;

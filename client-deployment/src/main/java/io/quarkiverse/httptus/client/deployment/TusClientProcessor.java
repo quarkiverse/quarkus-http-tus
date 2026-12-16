@@ -1,10 +1,10 @@
 package io.quarkiverse.httptus.client.deployment;
 
-import io.quarkiverse.httptus.client.runtime.TusClientProducer;
 import io.quarkiverse.httptus.client.model.TusServerCapabilities;
 import io.quarkiverse.httptus.client.model.TusUpload;
 import io.quarkiverse.httptus.client.model.TusUploadProgress;
 import io.quarkiverse.httptus.client.model.TusUploadResult;
+import io.quarkiverse.httptus.client.runtime.TusClientProducer;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.FeatureBuildItem;

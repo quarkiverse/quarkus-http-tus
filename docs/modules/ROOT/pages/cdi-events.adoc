@@ -133,7 +133,7 @@ Fired when a final concatenation merges partial uploads.
 
 == Observing Events
 
-NOTE: Events are fired synchronously by default. A synchronous observer blocks the HTTP response until it returns. Keep observer logic fast, or use `@ObservesAsync` for long-running processing (see below). The chunk and completion events fire while the request still holds the upload's lock. A synchronous observer that runs longer than `quarkus.http-tus.lock-timeout-seconds` can lose that lock. Another request, for example a DELETE, can then take it over.
+NOTE: Events are fired synchronously by default. A synchronous observer blocks the HTTP response until it returns. Keep observer logic fast, or use `@ObservesAsync` for long-running processing (see below). The chunk and completion events fire while the request still holds the upload's lock. A synchronous observer that runs longer than `quarkus.http-tus.lock-timeout` can lose that lock. Another request, for example a DELETE, can then take it over.
 
 Use standard CDI `@Observes` to handle events:
 
@@ -187,15 +187,15 @@ The `metadata` field in events contains the raw `Upload-Metadata` header value. 
 filename dGVzdC50eHQ=,filetype dGV4dC9wbGFpbg==
 ----
 
-Use `TusUtils.parseMetadata()` to decode it:
+Use `TusMetadata.parse()` to decode it. It returns an empty `Optional` if the header is not valid; the extension already rejects such a header with `400`, so an event never carries one:
 
 [source,java]
 ----
-import io.quarkiverse.httptus.runtime.TusUtils;
+import io.quarkiverse.httptus.TusMetadata;
 import java.util.Map;
 
 void onCreated(@Observes TusUploadCreatedEvent event) {
-    Map<String, String> metadata = TusUtils.parseMetadata(event.metadata());
+    Map<String, String> metadata = TusMetadata.parse(event.metadata()).orElseThrow();
     String filename = metadata.get("filename");  // "test.txt"
     String filetype = metadata.get("filetype");  // "text/plain"
 }

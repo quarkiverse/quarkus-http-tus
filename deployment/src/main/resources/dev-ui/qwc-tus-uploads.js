@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit';
 import { JsonRpc } from 'jsonrpc';
+import { tusPath, sseEnabled, authEnabled } from 'build-time-data';
 
 export class QwcTusUploads extends LitElement {
 
@@ -40,27 +41,17 @@ export class QwcTusUploads extends LitElement {
 
     static properties = {
         _config: { state: true },
-        _storeType: { state: true },
-        _tusPath: { state: true },
-        _sseEnabled: { state: true },
-        _authEnabled: { state: true }
+        _storeType: { state: true }
     };
 
     constructor() {
         super();
         this._config = null;
         this._storeType = null;
-        this._tusPath = null;
-        this._sseEnabled = null;
-        this._authEnabled = null;
     }
 
     connectedCallback() {
         super.connectedCallback();
-        this._tusPath = this.jsonRpc ? undefined : this.getAttribute('tusPath');
-        this._sseEnabled = this.jsonRpc ? undefined : this.getAttribute('sseEnabled');
-        this._authEnabled = this.jsonRpc ? undefined : this.getAttribute('authEnabled');
-
         this.jsonRpc = new JsonRpc(this);
         this._fetchData();
     }
@@ -81,9 +72,9 @@ export class QwcTusUploads extends LitElement {
             <div class="section-title">Build-Time Configuration</div>
             <table class="config-table">
                 <tr><th>Property</th><th>Value</th></tr>
-                <tr><td>TUS Path</td><td>${this._tusPath ?? 'loading...'}</td></tr>
-                <tr><td>SSE Enabled</td><td>${this._renderBadge(this._sseEnabled)}</td></tr>
-                <tr><td>Auth Enabled</td><td>${this._renderBadge(this._authEnabled)}</td></tr>
+                <tr><td>TUS Path</td><td>${tusPath}</td></tr>
+                <tr><td>SSE Enabled</td><td>${this._renderBadge(sseEnabled)}</td></tr>
+                <tr><td>Auth Enabled</td><td>${this._renderBadge(authEnabled)}</td></tr>
             </table>
 
             <div class="section-title">Runtime Configuration</div>
@@ -93,7 +84,7 @@ export class QwcTusUploads extends LitElement {
                     <tr><td>Version</td><td>${this._config.version}</td></tr>
                     <tr><td>Max Size</td><td>${this._formatBytes(this._config.maxSize)}</td></tr>
                     <tr><td>Max Chunk Size</td><td>${this._formatBytes(this._config.maxChunkSize)}</td></tr>
-                    <tr><td>Expiration</td><td>${this._config.expirationHours}h</td></tr>
+                    <tr><td>Expiration</td><td>${this._formatDuration(this._config.expirationSeconds)}</td></tr>
                     <tr><td>Extensions</td><td>${this._config.extensions}</td></tr>
                     <tr><td>Checksum Algorithms</td><td>${this._config.checksumAlgorithms}</td></tr>
                 </table>
@@ -107,9 +98,14 @@ export class QwcTusUploads extends LitElement {
     }
 
     _renderBadge(value) {
-        if (value === null || value === undefined) return 'loading...';
-        const enabled = value === true || value === 'true';
-        return html`<span class="badge ${enabled ? 'badge-enabled' : 'badge-disabled'}">${enabled ? 'Enabled' : 'Disabled'}</span>`;
+        return html`<span class="badge ${value ? 'badge-enabled' : 'badge-disabled'}">${value ? 'Enabled' : 'Disabled'}</span>`;
+    }
+
+    _formatDuration(seconds) {
+        if (seconds <= 0) return 'never';
+        if (seconds % 3600 === 0) return (seconds / 3600) + ' h';
+        if (seconds % 60 === 0) return (seconds / 60) + ' min';
+        return seconds + ' s';
     }
 
     _formatBytes(bytes) {

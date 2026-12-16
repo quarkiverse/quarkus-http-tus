@@ -1,5 +1,6 @@
 package io.quarkiverse.httptus.runtime;
 
+import java.time.Duration;
 import java.util.List;
 
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,7 +34,7 @@ public class UploadExpirationScheduler {
     TusRuntimeConfig tusRuntimeConfig;
 
     /** Scheduled methods run on a worker thread, so awaiting the store here is fine; bounded anyway. */
-    private static final java.time.Duration CLEANUP_TIMEOUT = java.time.Duration.ofMinutes(10);
+    private static final Duration CLEANUP_TIMEOUT = Duration.ofMinutes(10);
 
     @Scheduled(every = "1h", delayed = "5m")
     public void cleanupExpiredUploads() {
@@ -62,9 +63,9 @@ public class UploadExpirationScheduler {
 
     @Scheduled(every = "1h", delayed = "30m")
     public void cleanupStaleUploads() {
-        long staleHours = tusRuntimeConfig.staleUploadHours();
-        if (staleHours > 0) {
-            List<String> cleaned = uploadStore.cleanupStaleUploads(staleHours).await().atMost(CLEANUP_TIMEOUT);
+        Duration inactivity = tusRuntimeConfig.staleUploadTimeout();
+        if (inactivity.isPositive()) {
+            List<String> cleaned = uploadStore.cleanupStaleUploads(inactivity).await().atMost(CLEANUP_TIMEOUT);
             cleaned.forEach(events::uploadDiscarded);
             if (!cleaned.isEmpty()) {
                 LOG.infof("Scheduled cleanup removed %d stale uploads", cleaned.size());
