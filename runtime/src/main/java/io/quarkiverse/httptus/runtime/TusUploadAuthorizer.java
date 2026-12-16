@@ -5,7 +5,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.SecurityContext;
 
 import io.quarkiverse.httptus.runtime.config.TusBuildTimeConfig;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadInfo;
 
 /**
  * Decides whether a request may act on a given upload.

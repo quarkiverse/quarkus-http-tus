@@ -16,17 +16,17 @@ import io.quarkiverse.httptus.runtime.UploadStoreStartup;
 import io.quarkiverse.httptus.runtime.UploadWriter;
 import io.quarkiverse.httptus.runtime.auth.TusAuthFilter;
 import io.quarkiverse.httptus.runtime.config.TusBuildTimeConfig;
-import io.quarkiverse.httptus.runtime.event.*;
+import io.quarkiverse.httptus.event.*;
 import io.quarkiverse.httptus.runtime.health.TusHealthCheck;
 import io.quarkiverse.httptus.runtime.metrics.TusMetricsService;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.runtime.model.UploadProgress;
 import io.quarkiverse.httptus.runtime.ratelimit.TusRateLimitFilter;
 import io.quarkiverse.httptus.runtime.ratelimit.TusRateLimitService;
 import io.quarkiverse.httptus.runtime.sse.TusProgressResource;
 import io.quarkiverse.httptus.runtime.sse.TusSseEventBridge;
 import io.quarkiverse.httptus.runtime.sse.TusSseResource;
-import io.quarkiverse.httptus.runtime.sse.TusSseService;
+import io.quarkiverse.httptus.runtime.sse.TusSseStreams;
 import io.quarkiverse.httptus.runtime.store.LocalFileUploadStore;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.deployment.Capabilities;
@@ -156,7 +156,7 @@ class TusProcessor {
         return AdditionalBeanBuildItem.builder()
                 .setUnremovable()
                 .addBeanClasses(
-                        TusSseService.class,
+                        TusSseStreams.class,
                         TusSseEventBridge.class,
                         TusSseResource.class,
                         TusProgressResource.class)

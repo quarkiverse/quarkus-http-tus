@@ -4,9 +4,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 
-import io.quarkiverse.httptus.runtime.event.TusChunkReceivedEvent;
-import io.quarkiverse.httptus.runtime.event.TusUploadCompletedEvent;
-import io.quarkiverse.httptus.runtime.event.TusUploadTerminatedEvent;
+import io.quarkiverse.httptus.event.TusChunkReceivedEvent;
+import io.quarkiverse.httptus.event.TusUploadCompletedEvent;
+import io.quarkiverse.httptus.event.TusUploadTerminatedEvent;
 
 /**
  * Feeds the {@code /tus/events/{uploadId}} stream from the CDI lifecycle events.
@@ -24,7 +24,7 @@ import io.quarkiverse.httptus.runtime.event.TusUploadTerminatedEvent;
 public class TusSseEventBridge {
 
     @Inject
-    TusSseService sseService;
+    TusSseStreams sseService;
 
     void onChunk(@Observes TusChunkReceivedEvent event) {
         sseService.sendUploadEvent(event.uploadId(), "progress", String.format(

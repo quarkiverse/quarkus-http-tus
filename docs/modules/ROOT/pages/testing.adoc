@@ -44,7 +44,7 @@ Create a test observer bean to capture CDI events fired during uploads:
 import io.quarkus.arc.Unremovable;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Singleton;
-import io.quarkiverse.httptus.runtime.event.*;
+import io.quarkiverse.httptus.event.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 @Singleton

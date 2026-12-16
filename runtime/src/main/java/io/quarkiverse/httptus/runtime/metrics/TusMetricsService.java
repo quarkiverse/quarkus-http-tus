@@ -8,7 +8,7 @@ import jakarta.inject.Inject;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.quarkiverse.httptus.runtime.event.*;
+import io.quarkiverse.httptus.event.*;
 
 @ApplicationScoped
 public class TusMetricsService {

@@ -6,7 +6,7 @@ import jakarta.json.Json;
 import jakarta.json.JsonObject;
 
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadStore;
 
 @ApplicationScoped
 public class TusDevUIJsonRpcService {

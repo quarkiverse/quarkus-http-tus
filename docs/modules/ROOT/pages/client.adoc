@@ -73,10 +73,10 @@ quarkus.http-tus.client.url=http://localhost:8080/tus
 ----
 import jakarta.inject.Inject;
 import io.smallrye.mutiny.Uni;
-import io.quarkiverse.httptus.client.runtime.TusClient;
-import io.quarkiverse.httptus.client.runtime.TusUploadRequest;
-import io.quarkiverse.httptus.client.runtime.model.TusUploadResult;
-import io.quarkiverse.httptus.client.runtime.source.UploadSource;
+import io.quarkiverse.httptus.client.TusClient;
+import io.quarkiverse.httptus.client.TusUploadRequest;
+import io.quarkiverse.httptus.client.model.TusUploadResult;
+import io.quarkiverse.httptus.client.source.UploadSource;
 
 import java.nio.file.Path;
 
@@ -105,9 +105,9 @@ Outside CDI, build one directly with `TusClient.create(vertx, TusClientOptions.b
 ----
 import io.smallrye.mutiny.Multi;
 import io.vertx.core.buffer.Buffer;
-import io.quarkiverse.httptus.client.runtime.TusCreateOptions;
-import io.quarkiverse.httptus.client.runtime.TusPatchOptions;
-import io.quarkiverse.httptus.client.runtime.model.TusUpload;
+import io.quarkiverse.httptus.client.TusCreateOptions;
+import io.quarkiverse.httptus.client.TusPatchOptions;
+import io.quarkiverse.httptus.client.model.TusUpload;
 
 Buffer chunk1 = ...; // e.g. the next frame off an upstream stream being relayed
 Buffer chunk2 = ...;
@@ -198,7 +198,7 @@ This requires the target server to advertise the `concatenation` extension; if i
 ----
 import io.vertx.core.MultiMap;
 import jakarta.enterprise.context.ApplicationScoped;
-import io.quarkiverse.httptus.client.runtime.TusRequestCustomizer;
+import io.quarkiverse.httptus.client.TusRequestCustomizer;
 
 @ApplicationScoped
 public class BearerTokenCustomizer implements TusRequestCustomizer {
@@ -227,7 +227,7 @@ import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.net.PemTrustOptions;
 import io.vertx.core.net.ProxyOptions;
 import jakarta.enterprise.context.ApplicationScoped;
-import io.quarkiverse.httptus.client.runtime.TusHttpClientCustomizer;
+import io.quarkiverse.httptus.client.TusHttpClientCustomizer;
 
 @ApplicationScoped
 public class PrivateCaAndProxy implements TusHttpClientCustomizer {

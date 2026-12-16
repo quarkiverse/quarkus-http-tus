@@ -11,11 +11,11 @@ import jakarta.inject.Inject;
 
 import org.junit.jupiter.api.Test;
 
-import io.quarkiverse.httptus.client.runtime.TusClient;
-import io.quarkiverse.httptus.client.runtime.TusClientOptions;
-import io.quarkiverse.httptus.client.runtime.TusUploadRequest;
-import io.quarkiverse.httptus.client.runtime.model.TusUploadResult;
-import io.quarkiverse.httptus.client.runtime.source.UploadSource;
+import io.quarkiverse.httptus.client.TusClient;
+import io.quarkiverse.httptus.client.TusClientOptions;
+import io.quarkiverse.httptus.client.TusUploadRequest;
+import io.quarkiverse.httptus.client.model.TusUploadResult;
+import io.quarkiverse.httptus.client.source.UploadSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;

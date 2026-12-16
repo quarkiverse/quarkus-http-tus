@@ -6,9 +6,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import jakarta.enterprise.inject.Alternative;
 import jakarta.inject.Singleton;
 
-import io.quarkiverse.httptus.runtime.spi.OffsetMismatchException;
-import io.quarkiverse.httptus.runtime.spi.UploadNotFoundException;
-import io.quarkiverse.httptus.runtime.spi.UploadStoreException;
+import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadNotFoundException;
+import io.quarkiverse.httptus.spi.UploadStoreException;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.Context;
@@ -46,7 +46,7 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     }
 
     @Override
-    public Uni<String> createUpload(io.quarkiverse.httptus.runtime.model.UploadInfo info) {
+    public Uni<String> createUpload(io.quarkiverse.httptus.spi.UploadInfo info) {
         callingThreads.put("createUpload", Thread.currentThread().getName());
         return super.createUpload(info).invoke(id -> lastCreatedId = id);
     }
@@ -58,7 +58,7 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     }
 
     @Override
-    public Uni<java.util.Optional<io.quarkiverse.httptus.runtime.model.UploadInfo>> findUploadInfo(String id) {
+    public Uni<java.util.Optional<io.quarkiverse.httptus.spi.UploadInfo>> findUploadInfo(String id) {
         callingThreads.putIfAbsent("findUploadInfo", Thread.currentThread().getName());
         return super.findUploadInfo(id);
     }

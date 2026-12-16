@@ -12,7 +12,7 @@ Bytes are **streamed**. A PATCH body flows from the socket, through the extensio
 
 == The UploadStore Interface
 
-`io.quarkiverse.httptus.runtime.spi.UploadStore`:
+`io.quarkiverse.httptus.spi.UploadStore`:
 
 [source,java]
 ----
@@ -100,7 +100,7 @@ Provide a CDI bean implementing `UploadStore`. `LocalFileUploadStore` is a `@Def
 
 === The easy way: `BufferingUploadStore`
 
-If your backend appends whole byte arrays and you do not mind holding one chunk per in-flight upload in memory, extend `io.quarkiverse.httptus.runtime.spi.BufferingUploadStore`. It implements the staged write for you -- `stageChunk` collects the stream, `commitChunk` calls your `appendBytes` and advances the record, `abortChunk` drops the buffer -- so you implement only the record methods, `appendBytes`, `concatenate`, `discardUpload`, the lock pair and `cleanupExpiredUploads`:
+If your backend appends whole byte arrays and you do not mind holding one chunk per in-flight upload in memory, extend `io.quarkiverse.httptus.spi.BufferingUploadStore`. It implements the staged write for you -- `stageChunk` collects the stream, `commitChunk` calls your `appendBytes` and advances the record, `abortChunk` drops the buffer -- so you implement only the record methods, `appendBytes`, `concatenate`, `discardUpload`, the lock pair and `cleanupExpiredUploads`:
 
 [source,java]
 ----

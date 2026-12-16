@@ -73,7 +73,7 @@ The extension registers the following endpoints at the configured path (default 
 import io.quarkus.logging.Log;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.httptus.runtime.event.*;
+import io.quarkiverse.httptus.event.*;
 
 @ApplicationScoped
 public class UploadEventHandler {
