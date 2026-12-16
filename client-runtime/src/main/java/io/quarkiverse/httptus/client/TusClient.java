@@ -8,12 +8,12 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Flow;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.jboss.logging.Logger;
 
@@ -21,7 +21,9 @@ import io.quarkiverse.httptus.client.error.TusCapabilityException;
 import io.quarkiverse.httptus.client.error.TusChecksumMismatchException;
 import io.quarkiverse.httptus.client.error.TusClientException;
 import io.quarkiverse.httptus.client.error.TusOffsetMismatchException;
+import io.quarkiverse.httptus.client.error.TusPayloadTooLargeException;
 import io.quarkiverse.httptus.client.error.TusProtocolException;
+import io.quarkiverse.httptus.client.error.TusRateLimitedException;
 import io.quarkiverse.httptus.client.error.TusServerErrorException;
 import io.quarkiverse.httptus.client.error.TusUploadLockedException;
 import io.quarkiverse.httptus.client.model.TusServerCapabilities;
@@ -31,7 +33,6 @@ import io.quarkiverse.httptus.client.model.TusUploadResult;
 import io.quarkiverse.httptus.client.source.UploadSource;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
-import io.smallrye.mutiny.subscription.MultiSubscriber;
 import io.vertx.core.buffer.Buffer;
 
 /**
@@ -61,61 +62,60 @@ import io.vertx.core.buffer.Buffer;
  * client errors like 413, protocol errors, etc.) fails fast with no retry. A retryable failure against
  * a non-replayable source fails immediately with a message naming that. Attempts are
  * consecutive-failure counters: a successful chunk resets the counter to zero, so {@code maxRetries}
- * bounds a run of consecutive failures, not the whole upload. The initial {@code create()} call itself
- * is not retried by this loop — a failure there propagates as-is.
+ * bounds a run of consecutive failures, not the whole upload. The initial {@code create()} call is
+ * only retried after a 429 (too many requests); any other failure there propagates as-is, since the
+ * server may have created the upload.
  *
  * <p>
  * <strong>Memory:</strong> one chunk is held in memory per in-flight PATCH (the checksum path
  * collects it to digest it; the plain path holds at most that much in the request pipeline), so the
  * heap footprint is roughly {@code parallelism × chunkSize}.
  */
-public class TusClient {
+public class TusClient implements AutoCloseable {
 
     private static final Logger LOG = Logger.getLogger(TusClient.class);
 
+    private static final Map<String, String> JAVA_DIGESTS = Map.of("sha1", "SHA-1", "sha256", "SHA-256", "md5", "MD5");
+
+    /** The checksum algorithms that the client can compute, by their TUS names. */
+    public static final Set<String> CHECKSUM_ALGORITHMS = JAVA_DIGESTS.keySet();
+
     private final TusClientOptions options;
     private final TusProtocolClient protocol;
-    private final AtomicReference<Uni<io.quarkiverse.httptus.client.model.TusServerCapabilities>> capabilitiesCache;
+    private volatile TusServerCapabilities capabilities;
     private final String unavailableReason;
 
     private TusClient(TusClientOptions options, TusProtocolClient protocol) {
         this.options = options;
         this.protocol = protocol;
-        this.capabilitiesCache = new AtomicReference<>();
         this.unavailableReason = null;
     }
 
     private TusClient(String unavailableReason) {
         this.options = null;
         this.protocol = null;
-        this.capabilitiesCache = null;
         this.unavailableReason = unavailableReason;
     }
 
     /**
-     * Cached per client instance, but success-only: the first upload's call primes it, and every
-     * later upload on this client reuses that result instead of re-fetching capabilities. A
-     * failed fetch (a transient server hiccup, a cold start) is NOT cached that way -- {@code
-     * memoize().indefinitely()} replays whichever outcome came first forever, so caching a
-     * failure would wedge every later upload on this client for its whole lifetime. Instead the
-     * failing memoized {@code Uni} is discarded from the cache as soon as it fails, so the next
-     * call builds and caches a fresh attempt.
+     * What the server supports, asked once per client. Only a result is kept, so a failed request is
+     * made again by the next upload or retry. Uploads that start before there is a result each ask
+     * for themselves: sharing one request would continue them all on the first one's Vert.x context.
      */
-    private Uni<io.quarkiverse.httptus.client.model.TusServerCapabilities> capabilities() {
-        Uni<io.quarkiverse.httptus.client.model.TusServerCapabilities> existing = capabilitiesCache.get();
-        if (existing != null) {
-            return existing;
-        }
-        Uni<io.quarkiverse.httptus.client.model.TusServerCapabilities> fresh = protocol.options()
-                .onFailure().invoke(() -> capabilitiesCache.set(null))
-                .memoize().indefinitely();
-        return capabilitiesCache.compareAndSet(null, fresh) ? fresh : capabilitiesCache.get();
+    private Uni<TusServerCapabilities> capabilities() {
+        return Uni.createFrom().deferred(() -> {
+            TusServerCapabilities known = capabilities;
+            return known != null
+                    ? Uni.createFrom().item(known)
+                    : whenAllowed(protocol::options).invoke(answer -> capabilities = answer);
+        });
     }
 
     public static TusClient create(io.vertx.core.Vertx vertx, TusClientOptions options) {
         TusTarget.Builder targetBuilder = TusTarget.builder(options.url());
         options.connectTimeout().ifPresent(targetBuilder::connectTimeout);
         options.requestTimeout().ifPresent(targetBuilder::requestTimeout);
+        targetBuilder.idleTimeout(options.idleTimeout()).maxPoolSize(options.maxPoolSize());
         options.customizer().ifPresent(targetBuilder::customizer);
         options.httpClientOptions().ifPresent(targetBuilder::httpClientOptions);
         TusProtocolClient protocol = new TusProtocolClient(vertx, targetBuilder.build());
@@ -195,11 +195,15 @@ public class TusClient {
             javaDigestName(checksumAlgorithm);
         }
 
+        // Parallel uploads send the metadata last, with the final concatenation; find out now.
+        TusClientUtils.encodeMetadata(request.metadata());
+
         long chunkSize = request.chunkSize().orElse(options.chunkSize());
         Consumer<TusUploadProgress> onProgress = request.onProgress().orElse(null);
 
         if (parallelism > 1) {
             return capabilities().flatMap(caps -> {
+                requireFits(caps, length);
                 requireChecksumCapability(caps, checksumAlgorithm);
                 requireConcatenationCapability(caps);
                 return uploadParallel(source, length, parallelism, chunkSize, request.metadata(), onProgress,
@@ -223,11 +227,12 @@ public class TusClient {
 
         return capabilities()
                 .flatMap(caps -> {
+                    requireFits(caps, length);
                     requireChecksumCapability(caps, checksumAlgorithm);
                     if (deferLength) {
                         requireDeferLengthCapability(caps);
                     }
-                    return protocol.create(createOptions);
+                    return whenAllowed(() -> protocol.create(createOptions));
                 })
                 .flatMap(created -> {
                     if (deferLength) {
@@ -290,10 +295,8 @@ public class TusClient {
      * the remaining partials to finish first -- one partial exhausting its retry budget ends the whole
      * parallel upload promptly instead of after every sibling partial has also run to completion or
      * exhaustion. Cancelling a partial stops its chunk loop (no further PATCH is issued and the source
-     * slice feeding the current one is cancelled), but it does <em>not</em> reset the Vert.x request
-     * already on the wire: a cancelled Mutiny {@code Uni} over {@code httpClient.request()} simply
-     * stops listening for the response, so the in-flight PATCH may still complete on the server. The
-     * partial's URL is left for the server's expiration to reclaim.
+     * slice feeding the current one is cancelled), and its connection is closed, but the server may still store what it
+     * received of the PATCH that was cut off. The partial's URL is left for the server's expiration to reclaim.
      */
     private Uni<TusUploadResult> uploadParallel(UploadSource source, long length, int parallelism, long chunkSize,
             Map<String, String> metadata, Consumer<TusUploadProgress> onProgress, String checksumAlgorithm) {
@@ -312,7 +315,7 @@ public class TusClient {
                             .map(IndexedUrl::url)
                             .toList();
                     TusCreateOptions concatOptions = TusCreateOptions.builder().metadata(metadata).build();
-                    return protocol.concatenate(orderedUrls, concatOptions)
+                    return concatenate(orderedUrls, concatOptions)
                             .map(finalUpload -> new TusUploadResult(finalUpload.url(), length));
                 });
     }
@@ -337,11 +340,14 @@ public class TusClient {
         Consumer<TusUploadProgress> aggregatedProgress = onProgress == null
                 ? null
                 : progress -> {
-                    long delta = progress.bytesSent() - lastReportedForThisPartial.getAndSet(progress.bytesSent());
-                    long overall = totalConfirmed.addAndGet(delta);
-                    reportProgress(onProgress, overall, totalLength);
+                    // One at a time, so that the partials together report a growing total.
+                    synchronized (totalConfirmed) {
+                        long delta = progress.bytesSent() - lastReportedForThisPartial.getAndSet(progress.bytesSent());
+                        long overall = totalConfirmed.addAndGet(delta);
+                        reportProgress(onProgress, overall, totalLength);
+                    }
                 };
-        return protocol.create(partialCreateOptions)
+        return whenAllowed(() -> protocol.create(partialCreateOptions))
                 .flatMap(created -> uploadRange(created, slice, created.offset(), range.length(), chunkSize,
                         aggregatedProgress, checksumAlgorithm)
                         .map(finalOffset -> new IndexedUrl(range.index(), created.url())));
@@ -371,6 +377,31 @@ public class TusClient {
                 return base.replayable();
             }
         };
+    }
+
+    /** Requires the whole upload to fit; its partials would, and the final concatenation would then fail. */
+    private void requireFits(TusServerCapabilities caps, long length) {
+        if (caps.maxSize().isPresent() && caps.maxSize().getAsLong() > 0 && length > caps.maxSize().getAsLong()) {
+            throw new TusPayloadTooLargeException("The upload has " + length + " bytes, and the server accepts at most "
+                    + caps.maxSize().getAsLong());
+        }
+    }
+
+    /**
+     * Joins the partials, under a retry budget of its own: every byte has been sent by now. The
+     * answer to an attempt may get lost after the server has joined and removed the partials, so a
+     * refusal after a failed attempt does not mean that there is no final upload.
+     */
+    private Uni<TusUpload> concatenate(List<String> partialUrls, TusCreateOptions concatOptions) {
+        AtomicInteger attempts = new AtomicInteger();
+        return retrying(() -> {
+            attempts.incrementAndGet();
+            return protocol.concatenate(partialUrls, concatOptions);
+        }, this::isRetryable, 0)
+                .onFailure(e -> attempts.get() > 1 && !isRetryable(e)).transform(e -> new TusClientException(
+                        "The server refused to join the partial uploads (" + e.getMessage() + ") after an attempt whose"
+                                + " outcome is unknown. They may have been joined by that attempt: " + partialUrls,
+                        e));
     }
 
     /**
@@ -423,7 +454,7 @@ public class TusClient {
      * {@link TusCapabilityException} naming {@code checksum}.
      */
     private static String javaDigestName(String tusAlgorithm) {
-        String javaName = Map.of("sha1", "SHA-1", "sha256", "SHA-256", "md5", "MD5").get(tusAlgorithm);
+        String javaName = JAVA_DIGESTS.get(tusAlgorithm);
         if (javaName == null) {
             throw new TusCapabilityException("Unsupported checksum algorithm: " + tusAlgorithm, "checksum");
         }
@@ -534,28 +565,25 @@ public class TusClient {
      */
     private Uni<Long> digestAndPatch(TusUpload upload, long from, long len, Multi<Buffer> limited,
             String checksumAlgorithm) {
-        return limited.collect().in(Buffer::buffer, Buffer::appendBuffer)
-                .flatMap(collected -> {
-                    String digest = digestBase64(checksumAlgorithm, collected);
-                    TusPatchOptions patchOptions = TusPatchOptions.builder()
-                            .contentLength(len)
-                            .checksum(checksumAlgorithm, digest)
-                            .build();
-                    Multi<Buffer> singleItem = Multi.createFrom().item(collected);
-                    return protocol.patch(upload.url(), from, singleItem, patchOptions);
-                });
+        MessageDigest digest = digestFor(checksumAlgorithm);
+        return limited.collect().in(() -> Buffer.buffer((int) len), (collected, part) -> {
+            // Part by part as they are read: digesting a whole chunk at once would block the event loop.
+            digest.update(part.getBytes());
+            collected.appendBuffer(part);
+        }).flatMap(collected -> {
+            TusPatchOptions patchOptions = TusPatchOptions.builder()
+                    .contentLength(len)
+                    .checksum(checksumAlgorithm, Base64.getEncoder().encodeToString(digest.digest()))
+                    .build();
+            return protocol.patch(upload.url(), from, Multi.createFrom().item(collected), patchOptions);
+        });
     }
 
-    private static String digestBase64(String checksumAlgorithm, Buffer data) {
+    private static MessageDigest digestFor(String checksumAlgorithm) {
         try {
-            MessageDigest digest = MessageDigest.getInstance(javaDigestName(checksumAlgorithm));
-            return Base64.getEncoder().encodeToString(digest.digest(data.getBytes()));
+            return MessageDigest.getInstance(javaDigestName(checksumAlgorithm));
         } catch (NoSuchAlgorithmException e) {
-            // javaDigestName() already validated the name maps to one of three algorithm names Java
-            // is guaranteed to provide (SHA-1, SHA-256, MD5 are all in every standard JDK), so this
-            // can't actually happen; kept as a typed failure rather than letting a checked exception
-            // force an unchecked wrapper at every call site.
-            throw new TusCapabilityException("Unsupported checksum algorithm: " + checksumAlgorithm, "checksum");
+            throw new IllegalStateException("Every JDK has SHA-1, SHA-256 and MD5", e);
         }
     }
 
@@ -571,203 +599,96 @@ public class TusClient {
      * chunk's offset, which a one-shot source rejects past the first slice.
      *
      * <p>
-     * The source's single {@code slice(0)} {@code Multi} is pulled with manual, PATCH-paced demand
-     * (one upstream {@code request(1)} at a time) rather than eagerly drained: bytes are accumulated
-     * into a buffer bounded at {@code chunkSize}, and as soon as that buffer holds a full chunk it is
-     * PATCHed before any more upstream data is requested, so memory use never exceeds one chunk no
-     * matter how fast the source produces data or how slow the server is to accept it. There is no
-     * retry here (a one-shot source cannot be replayed) and no capability check for checksums, since
-     * a checksum requires a replayable source and that guard already fired earlier in {@link #upload}.
+     * One serial pipeline: the source is cut into chunks, and the next of its buffers is requested
+     * only when every chunk of the previous one is stored, so at most one chunk waits in memory
+     * besides the source's own buffer. A failed chunk ends the upload, since the bytes cannot be
+     * read again; only a chunk that the server turned away because of its rate limit is sent again.
+     * Failure and cancellation both cancel the source.
      *
      * <p>
-     * <strong>Cancellation:</strong> the returned {@code Uni} is hand-rolled over an emitter, so
-     * a downstream cancel doesn't reach the source or the drain on its own. {@code onTermination}
-     * cancels the source subscription and flips {@code cancelled}, which every entry into the drain
-     * (and every chunk PATCH's success continuation) checks first -- so a cancelled upload issues no
-     * further PATCH and stops pulling from the source. The PATCH already on the wire at that moment
-     * is not reset (a cancelled Mutiny {@code Uni} over {@code httpClient.request()} only stops
-     * listening for the response), so the server may still apply that one chunk.
-     *
-     * <p>
-     * Once the source completes, any leftover partial chunk is flushed as an ordinary data PATCH.
-     * Then: if {@code knownLength < 0} (defer-length), one final, empty-bodied PATCH declares
-     * {@code Upload-Length} as the confirmed final offset, per the extension's contract, even for a
-     * completely empty source. If {@code knownLength >= 0}, the length was already declared at
-     * creation, so there is nothing left to declare -- the upload is simply done.
+     * A defer-length upload ends with an empty PATCH that declares {@code Upload-Length}, even for
+     * a completely empty source. With a known length there is nothing left to declare.
      */
     private Uni<Long> uploadOneShot(TusUpload upload, UploadSource source, long chunkSize,
             Consumer<TusUploadProgress> onProgress, long knownLength) {
-        return Uni.createFrom().emitter(emitter -> {
+        return Uni.createFrom().deferred(() -> {
+            Chunker chunker = new Chunker((int) chunkSize);
             AtomicLong offset = new AtomicLong(upload.offset());
-            AtomicReference<Buffer> pending = new AtomicReference<>(Buffer.buffer());
-            AtomicReference<Flow.Subscription> subscriptionRef = new AtomicReference<>();
-            AtomicBoolean upstreamCompleted = new AtomicBoolean(false);
-            // Reactive Streams lets a publisher signal completion the instant it's exhausted,
-            // independent of whatever the subscriber is doing with the item it just handed over --
-            // in particular, onCompletion() can fire while a chunk PATCH kicked off from the last
-            // onItem() is still in flight (fire-and-forget: sendChunk()'s subscribe() returns before
-            // the PATCH resolves). Without this gate, that race lets tryDrain() run twice
-            // concurrently -- once from that in-flight send's eventual completion, once from
-            // onCompletion() -- both mutating the shared `pending`/`offset` state and firing PATCHes
-            // out of order. `sending` serializes every entry into tryDrain() to at most one in
-            // flight at a time; onItem()/onCompletion() only ever update state and (re)try the gate.
-            AtomicBoolean sending = new AtomicBoolean(false);
-            AtomicBoolean cancelled = new AtomicBoolean(false);
-
-            // Fires on completion and failure too, where cancelling an already-terminated upstream
-            // is a no-op; the gate matters only for a downstream cancel, which is otherwise invisible
-            // to this hand-rolled subscriber.
-            emitter.onTermination(() -> {
-                cancelled.set(true);
-                Flow.Subscription subscription = subscriptionRef.get();
-                if (subscription != null) {
-                    subscription.cancel();
-                }
-            });
-
-            source.slice(0).subscribe().withSubscriber(new MultiSubscriber<Buffer>() {
-                @Override
-                public void onSubscribe(Flow.Subscription subscription) {
-                    subscriptionRef.set(subscription);
-                    subscription.request(1);
-                }
-
-                @Override
-                public void onItem(Buffer item) {
-                    pending.get().appendBuffer(item);
-                    tryDrain();
-                }
-
-                @Override
-                public void onFailure(Throwable failure) {
-                    // The upstream itself failed -- it has already terminated on its own, so there's
-                    // no live subscription left to cancel here. (Kept symmetrical with sendChunk's
-                    // failure path below rather than assuming that invariant silently.)
-                    cancelUpstream();
-                    emitter.fail(failure);
-                }
-
-                @Override
-                public void onCompletion() {
-                    upstreamCompleted.set(true);
-                    tryDrain();
-                }
-
-                /**
-                 * Releases the source's underlying resource on any path that ends the upload without
-                 * the upstream {@code Multi} having reached its own natural completion. The
-                 * declarative {@code Uni}/{@code Multi} pipelines elsewhere in this class cancel their
-                 * upstream automatically on failure or downstream cancellation; this hand-rolled
-                 * subscriber has to do that itself, or a source like {@link
-                 * io.quarkiverse.httptus.client.source.FileUploadSource} would leak an
-                 * open file handle every time a chunk PATCH failed mid-stream.
-                 */
-                private void cancelUpstream() {
-                    Flow.Subscription subscription = subscriptionRef.get();
-                    if (subscription != null) {
-                        subscription.cancel();
-                    }
-                }
-
-                /**
-                 * The single entry point that ever inspects {@code pending} and decides what happens
-                 * next: send a full chunk, send the (necessarily sub-chunk-size, since the full-chunk
-                 * case above already claimed anything bigger) remainder and finish, or ask upstream
-                 * for more. Guarded by {@code sending} so at most one of those actions -- and thus at
-                 * most one mutation of {@code pending}/{@code offset} -- is ever in flight; whichever
-                 * caller loses the {@code compareAndSet} just returns, because the in-flight action's
-                 * own completion calls {@code tryDrain()} again and will pick up whatever that caller
-                 * changed (a longer {@code pending}, or {@code upstreamCompleted} now true).
-                 */
-                private void tryDrain() {
-                    if (cancelled.get() || !sending.compareAndSet(false, true)) {
-                        return;
-                    }
-                    Buffer buffered = pending.get();
-                    if (buffered.length() >= chunkSize) {
-                        Buffer chunk = buffered.getBuffer(0, (int) chunkSize);
-                        pending.set(buffered.getBuffer((int) chunkSize, buffered.length()));
-                        sendChunk(chunk, chunkSize, () -> {
-                            sending.set(false);
-                            tryDrain();
-                        });
-                        return;
-                    }
-                    if (!upstreamCompleted.get()) {
-                        sending.set(false);
-                        subscriptionRef.get().request(1);
-                        return;
-                    }
-                    // Upstream is exhausted and what's left is under chunkSize (otherwise the branch
-                    // above would have claimed it) -- safe to ship as one final chunk, then finish.
-                    if (buffered.length() == 0) {
-                        sending.set(false);
-                        finish();
-                        return;
-                    }
-                    pending.set(Buffer.buffer());
-                    sendChunk(buffered, buffered.length(), () -> {
-                        sending.set(false);
-                        finish();
+            Multi<Buffer> chunks = Multi.createBy().concatenating().streams(
+                    source.slice(0).onItem().transformToMultiAndConcatenate(
+                            buffer -> Multi.createFrom().iterable(chunker.add(buffer))),
+                    Multi.createFrom().deferred(() -> Multi.createFrom().iterable(chunker.remainder())));
+            return chunks
+                    .onItem().transformToUniAndConcatenate(
+                            chunk -> sendWhole(upload, chunk, offset, onProgress, knownLength))
+                    .onItem().ignoreAsUni()
+                    .chain(() -> {
+                        if (knownLength < 0) {
+                            return declareFinalLength(upload, offset.get());
+                        }
+                        return offset.get() == knownLength
+                                ? Uni.createFrom().item(knownLength)
+                                : Uni.createFrom().failure(new TusClientException("Upload source ended after "
+                                        + offset.get() + " bytes, but declared " + knownLength));
                     });
-                }
-
-                /**
-                 * Ends the upload once every byte has been PATCHed. A defer-length upload
-                 * ({@code knownLength < 0}) still owes the server a declaration of the now-known
-                 * final length, per the extension's contract; a known-length one-shot source
-                 * already declared its length at creation, so there is nothing left to send.
-                 */
-                private void finish() {
-                    if (knownLength < 0) {
-                        declareFinalLength();
-                    } else if (offset.get() != knownLength) {
-                        emitter.fail(new TusClientException("Upload source ended after " + offset.get()
-                                + " bytes, but declared " + knownLength));
-                    } else {
-                        emitter.complete(offset.get());
-                    }
-                }
-
-                private void sendChunk(Buffer chunk, long len, Runnable onSuccess) {
-                    protocol.patch(upload.url(), offset.get(), Multi.createFrom().item(chunk),
-                            TusPatchOptions.builder().contentLength(len).build())
-                            .subscribe().with(newOffset -> {
-                                reportProgress(onProgress, newOffset, knownLength);
-                                offset.set(newOffset);
-                                if (cancelled.get()) {
-                                    // Cancelled while this PATCH was in flight (possibly from
-                                    // inside onProgress just now): the chunk landed, but nothing
-                                    // else may go out.
-                                    return;
-                                }
-                                onSuccess.run();
-                            }, failure -> {
-                                // A failed chunk PATCH ends the upload right here (no retry -- the
-                                // source isn't replayable), so the still-open upstream subscription
-                                // needs to be told to release its resource explicitly; nothing else
-                                // will drain or cancel it now.
-                                cancelUpstream();
-                                emitter.fail(failure);
-                            });
-                }
-
-                private void declareFinalLength() {
-                    long finalOffset = offset.get();
-                    // No body Multi at all (not even an empty one): an empty Multi completes its
-                    // subscription synchronously, and smallrye-mutiny-vertx's ReadStreamSubscriber
-                    // throws IllegalStateException if endHandler(...) is attached after onComplete()
-                    // has already fired -- exactly what happens when Vert.x's own send()/pipeTo sets
-                    // that handler a moment later. Passing null skips that pipe entirely, so the
-                    // .contentLength(0) below never reaches the wire (there's no body to measure) --
-                    // it's kept only for readability, documenting that this PATCH's body is empty.
-                    // Vert.x sends a plain bodyless PATCH (Content-Length: 0) on its own.
-                    protocol.patch(upload.url(), finalOffset, null,
-                            TusPatchOptions.builder().contentLength(0).declareUploadLength(finalOffset).build())
-                            .subscribe().with(emitter::complete, emitter::fail);
-                }
-            });
         });
+    }
+
+    /** Sends one chunk, and again whatever part of it the server did not store. */
+    private Uni<Void> sendWhole(TusUpload upload, Buffer chunk, AtomicLong offset,
+            Consumer<TusUploadProgress> onProgress, long knownLength) {
+        long start = offset.get();
+        return whenAllowed(() -> protocol.patch(upload.url(), start, Multi.createFrom().item(chunk),
+                TusPatchOptions.builder().contentLength(chunk.length()).build()))
+                .chain(newOffset -> {
+                    long stored = newOffset - start;
+                    if (stored <= 0 || stored > chunk.length()) {
+                        return Uni.createFrom().failure(new TusProtocolException("Server answered Upload-Offset "
+                                + newOffset + " to " + chunk.length() + " bytes at offset " + start));
+                    }
+                    offset.set(newOffset);
+                    reportProgress(onProgress, newOffset, knownLength);
+                    return stored == chunk.length()
+                            ? Uni.createFrom().voidItem()
+                            : sendWhole(upload, chunk.slice((int) stored, chunk.length()), offset, onProgress, knownLength);
+                });
+    }
+
+    private Uni<Long> declareFinalLength(TusUpload upload, long length) {
+        // No body at all rather than an empty one: an empty Multi completes while it is being
+        // subscribed to, before Vert.x has set the end handler, which then throws.
+        return whenAllowed(() -> protocol.patch(upload.url(), length, null,
+                TusPatchOptions.builder().contentLength(0).declareUploadLength(length).build()));
+    }
+
+    /** Cuts a stream of buffers of any size into chunks of one size, the last one excepted. */
+    private static final class Chunker {
+
+        private final int chunkSize;
+        private Buffer pending = Buffer.buffer();
+
+        Chunker(int chunkSize) {
+            this.chunkSize = chunkSize;
+        }
+
+        List<Buffer> add(Buffer buffer) {
+            List<Buffer> chunks = new ArrayList<>();
+            int position = 0;
+            while (buffer.length() - position >= chunkSize - pending.length()) {
+                int end = position + chunkSize - pending.length();
+                chunks.add(pending.length() == 0
+                        ? buffer.slice(position, end)
+                        : pending.appendBuffer(buffer, position, end - position));
+                pending = Buffer.buffer();
+                position = end;
+            }
+            pending.appendBuffer(buffer, position, buffer.length() - position);
+            return chunks;
+        }
+
+        List<Buffer> remainder() {
+            return pending.length() == 0 ? List.of() : List.of(pending);
+        }
     }
 
     /**
@@ -794,15 +715,47 @@ public class TusClient {
         }
         LOG.debugf(failure, "TUS chunk upload failed (attempt %d/%d), backing off and resyncing offset",
                 nextAttempt, options.maxRetries());
-        return Uni.createFrom().voidItem()
-                .onItem().delayIt().by(backoffFor(priorAttempt))
+        return pause(priorAttempt, failure)
                 .flatMap(ignored -> protocol.offset(upload.url())
                         .onFailure(this::isRetryable)
                         .recoverWithUni(headFailure -> retryFromOffset(upload, source, to, chunkSize, onProgress,
                                 confirmedOffset, attempt, headFailure, checksumAlgorithm)))
-                .invoke(confirmedOffset::set)
+                .invoke(offset -> {
+                    // The PATCH whose answer was lost may have been stored, up to the last byte.
+                    if (offset > confirmedOffset.getAndSet(offset)) {
+                        reportProgress(onProgress, offset, to);
+                    }
+                })
                 .flatMap(resyncedOffset -> attemptFromOffset(upload, source, resyncedOffset, to, chunkSize,
                         onProgress, confirmedOffset, attempt, checksumAlgorithm));
+    }
+
+    /** Runs {@code call}, and again as long as the server refuses it because of its rate limit. */
+    private <T> Uni<T> whenAllowed(Supplier<Uni<? extends T>> call) {
+        return retrying(call, TusRateLimitedException.class::isInstance, 0);
+    }
+
+    private <T> Uni<T> retrying(Supplier<Uni<? extends T>> call, Predicate<Throwable> retryable, int failures) {
+        return Uni.createFrom().deferred(call)
+                .onFailure(retryable).recoverWithUni(failure -> failures >= options.maxRetries()
+                        ? Uni.createFrom().failure(failure)
+                        : pause(failures, failure).chain(() -> this.<T> retrying(call, retryable, failures + 1)));
+    }
+
+    /**
+     * Waits before a retry: the backoff, or as long as the server asked for if that is longer, but
+     * never more than {@code retryBackoffMax}.
+     */
+    private Uni<Void> pause(int priorFailures, Throwable failure) {
+        Duration delay = backoffFor(priorFailures);
+        if (failure instanceof TusRateLimitedException limited && limited.retryAfter().isPresent()
+                && limited.retryAfter().get().compareTo(delay) > 0) {
+            Duration asked = limited.retryAfter().get();
+            Duration max = options.retryBackoffMax();
+            delay = asked.compareTo(max) > 0 ? max : asked;
+        }
+        // Mutiny does not accept a delay of zero.
+        return delay.isZero() ? Uni.createFrom().voidItem() : Uni.createFrom().voidItem().onItem().delayIt().by(delay);
     }
 
     /**
@@ -818,8 +771,8 @@ public class TusClient {
     }
 
     /**
-     * Retryable: a 5xx, a 409 offset conflict, a 423 lock still held, a 460 checksum mismatch, or
-     * anything that isn't even a {@link io.quarkiverse.httptus.client.error.TusClientException}
+     * Retryable: a 5xx, a 409 offset conflict, a 423 lock still held, a 460 checksum mismatch,
+     * a 429 rate limit, or anything that isn't even a {@link io.quarkiverse.httptus.client.error.TusClientException}
      * (treated as an I/O-level failure). Every other {@code TusClientException} — 4xx client errors,
      * protocol errors, etc. — fails fast.
      */
@@ -828,6 +781,7 @@ public class TusClient {
                 || failure instanceof TusOffsetMismatchException
                 || failure instanceof TusUploadLockedException
                 || failure instanceof TusChecksumMismatchException
+                || failure instanceof TusRateLimitedException
                 || !(failure instanceof TusClientException);
     }
 
@@ -848,6 +802,7 @@ public class TusClient {
     /**
      * Closes the underlying HTTP client. Same event-loop caveat as {@link TusProtocolClient#close()}.
      */
+    @Override
     public void close() {
         if (protocol != null) {
             protocol.close();

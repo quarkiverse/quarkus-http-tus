@@ -86,7 +86,7 @@ final class TusClientUtils {
                 if (status >= 500) {
                     yield new TusServerErrorException("Server error: " + status, status);
                 }
-                yield new TusProtocolException("Unexpected status code: " + status);
+                yield new TusProtocolException("Unexpected status code: " + status, status);
             }
         };
     }

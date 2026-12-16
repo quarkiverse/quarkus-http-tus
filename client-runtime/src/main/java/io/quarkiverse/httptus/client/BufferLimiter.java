@@ -22,8 +22,8 @@ import io.vertx.core.buffer.Buffer;
  * <strong>Back-pressure and cancellation flow through.</strong> Downstream demand is forwarded to
  * the upstream one-for-one (never {@code Long.MAX_VALUE}), so a file source is paced by how fast the
  * PATCH body is actually being written rather than read at disk speed into the emitter's queue. And
- * whenever the limited stream terminates — completes, fails, or is cancelled by a failed or cancelled
- * PATCH — the upstream subscription is cancelled, so the source stops reading and releases its
+ * whenever the limited stream terminates — completes, fails, or is cancelled when its PATCH fails or is
+ * cancelled — the upstream subscription is cancelled, so the source stops reading and releases its
  * resource instead of running on to {@code maxBytes} for nobody.
  *
  * <p>

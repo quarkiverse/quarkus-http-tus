@@ -175,6 +175,48 @@ endif::add-copy-button-to-env-var[]
 |link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus-client_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
 |
 
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-idle-timeout]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-idle-timeout[`+++quarkus.http-tus.client.idle-timeout+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.idle-timeout+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Time after which a connection on which nothing has been sent or received is closed, so that an upload resumes on a new one instead of waiting for ever. Zero disables it.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_IDLE_TIMEOUT+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_IDLE_TIMEOUT+++`
+endif::add-copy-button-to-env-var[]
+--
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus-client_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|`+++5M+++`
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-max-pool-size]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-max-pool-size[`+++quarkus.http-tus.client.max-pool-size+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.max-pool-size+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+The largest number of HTTP/1.1 connections to the server, shared by all uploads of the client. The default is 5, or `parallelism` if that is more.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_MAX_POOL_SIZE+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_MAX_POOL_SIZE+++`
+endif::add-copy-button-to-env-var[]
+--
+|int
+|
+
 a| [[quarkus-http-tus-client_quarkus-http-tus-client-request-timeout]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-request-timeout[`+++quarkus.http-tus.client.request-timeout+++`]##
 ifdef::add-copy-button-to-config-props[]
 config_property_copy_button:+++quarkus.http-tus.client.request-timeout+++[]

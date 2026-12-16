@@ -2,12 +2,14 @@ package io.quarkiverse.httptus.client.source;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.quarkiverse.httptus.client.error.TusClientException;
 import io.smallrye.mutiny.Multi;
+import io.smallrye.mutiny.Uni;
+import io.vertx.core.Future;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.file.OpenOptions;
-import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.core.file.AsyncFile;
 
 /**
@@ -42,11 +44,22 @@ class FileUploadSource implements UploadSource {
 
     @Override
     public Multi<Buffer> slice(long fromOffset) {
-        Vertx mutinyVertx = Vertx.newInstance(vertx);
         OpenOptions openOptions = new OpenOptions().setRead(true).setWrite(false).setCreate(false);
-        return mutinyVertx.fileSystem().open(path.toString(), openOptions)
-                .onItem().transform(asyncFile -> asyncFile.setReadPos(fromOffset))
-                .onItem().transformToMulti(this::readAndClose);
+        return Multi.createFrom().deferred(() -> {
+            Future<io.vertx.core.file.AsyncFile> opening = vertx.fileSystem().open(path.toString(), openOptions);
+            // Whoever claims the file closes it: the stream that reads it, or a cancellation that
+            // arrives while it is still being opened.
+            AtomicBoolean claimed = new AtomicBoolean();
+            return Uni.createFrom().completionStage(opening.toCompletionStage())
+                    .onItem().transformToMulti(file -> claimed.compareAndSet(false, true)
+                            ? readAndClose(AsyncFile.newInstance(file.setReadPos(fromOffset)))
+                            : Multi.createFrom().<Buffer> empty())
+                    .onCancellation().invoke(() -> {
+                        if (claimed.compareAndSet(false, true)) {
+                            opening.onSuccess(io.vertx.core.file.AsyncFile::close);
+                        }
+                    });
+        });
     }
 
     private Multi<Buffer> readAndClose(AsyncFile asyncFile) {

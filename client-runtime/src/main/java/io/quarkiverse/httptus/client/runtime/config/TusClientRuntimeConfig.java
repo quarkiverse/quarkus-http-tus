@@ -2,6 +2,7 @@ package io.quarkiverse.httptus.client.runtime.config;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
@@ -57,6 +58,19 @@ public interface TusClientRuntimeConfig {
      * Connection timeout (optional).
      */
     Optional<Duration> connectTimeout();
+
+    /**
+     * Time after which a connection on which nothing has been sent or received is closed, so that an
+     * upload resumes on a new one instead of waiting for ever. Zero disables it.
+     */
+    @WithDefault("5M")
+    Duration idleTimeout();
+
+    /**
+     * The largest number of HTTP/1.1 connections to the server, shared by all uploads of the client.
+     * The default is 5, or `parallelism` if that is more.
+     */
+    OptionalInt maxPoolSize();
 
     /**
      * Request timeout (optional).

@@ -11,6 +11,7 @@ import io.quarkiverse.httptus.client.TusClientOptions;
 import io.quarkiverse.httptus.client.TusHttpClientCustomizer;
 import io.quarkiverse.httptus.client.TusRequestCustomizer;
 import io.quarkiverse.httptus.client.runtime.config.TusClientRuntimeConfig;
+import io.quarkus.arc.DefaultBean;
 import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Vertx;
 
@@ -56,18 +57,39 @@ public class TusClientProducer {
 
     /**
      * Boot-time validation of the settings that have no valid interpretation. Runs whether or not
-     * the client is ever injected, so a bad {@code quarkus.http-tus.client.chunk-size} fails startup
+     * the client is ever injected, so a bad {@code quarkus.http-tus.client} value fails startup
      * instead of the first upload.
      */
     void validateConfig(@Observes StartupEvent event, TusClientRuntimeConfig config) {
         try {
-            TusClientOptions.builder("http://localhost").chunkSize(config.chunkSize().asLongValue()).build();
+            options("http://localhost", config).build();
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid quarkus.http-tus.client.chunk-size: " + e.getMessage(), e);
+            throw new IllegalArgumentException("Invalid quarkus.http-tus.client configuration: " + e.getMessage(), e);
         }
+        config.checksumAlgorithm().filter(algorithm -> !TusClient.CHECKSUM_ALGORITHMS.contains(algorithm))
+                .ifPresent(algorithm -> {
+                    throw new IllegalArgumentException("Invalid quarkus.http-tus.client configuration: checksumAlgorithm"
+                            + " must be one of " + TusClient.CHECKSUM_ALGORITHMS + ", was " + algorithm);
+                });
+    }
+
+    private static TusClientOptions.Builder options(String url, TusClientRuntimeConfig config) {
+        TusClientOptions.Builder builder = TusClientOptions.builder(url)
+                .chunkSize(config.chunkSize().asLongValue())
+                .maxRetries(config.maxRetries())
+                .retryBackoff(config.retryBackoff())
+                .retryBackoffMax(config.retryBackoffMax())
+                .parallelism(config.parallelism())
+                .idleTimeout(config.idleTimeout());
+        config.maxPoolSize().ifPresent(builder::maxPoolSize);
+        config.checksumAlgorithm().ifPresent(builder::checksumAlgorithm);
+        config.connectTimeout().ifPresent(builder::connectTimeout);
+        config.requestTimeout().ifPresent(builder::requestTimeout);
+        return builder;
     }
 
     @Produces
+    @DefaultBean
     @ApplicationScoped
     public TusClient tusClient(Vertx vertx, TusClientRuntimeConfig config,
             Instance<TusRequestCustomizer> customizers,
@@ -84,15 +106,7 @@ public class TusClientProducer {
             return TusClient.unavailable(httpAmbiguityReason);
         }
 
-        TusClientOptions.Builder builder = TusClientOptions.builder(config.url().get())
-                .chunkSize(config.chunkSize().asLongValue())
-                .maxRetries(config.maxRetries())
-                .retryBackoff(config.retryBackoff())
-                .retryBackoffMax(config.retryBackoffMax())
-                .parallelism(config.parallelism());
-        config.checksumAlgorithm().ifPresent(builder::checksumAlgorithm);
-        config.connectTimeout().ifPresent(builder::connectTimeout);
-        config.requestTimeout().ifPresent(builder::requestTimeout);
+        TusClientOptions.Builder builder = options(config.url().get(), config);
         if (!customizers.isUnsatisfied()) {
             builder.customizer(customizers.get());
         }

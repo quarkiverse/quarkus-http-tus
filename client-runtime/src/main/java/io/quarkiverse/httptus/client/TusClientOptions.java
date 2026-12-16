@@ -3,6 +3,8 @@ package io.quarkiverse.httptus.client;
 import java.time.Duration;
 import java.util.Optional;
 
+import io.vertx.core.http.PoolOptions;
+
 /**
  * Client-wide defaults for a {@link TusClient}, mirroring {@code TusClientRuntimeConfig} for
  * programmatic (non-CDI) construction. Chunk size, checksum algorithm, parallelism and the progress
@@ -20,6 +22,8 @@ public final class TusClientOptions {
     private final int parallelism;
     private final Duration connectTimeout;
     private final Duration requestTimeout;
+    private final Duration idleTimeout;
+    private final int maxPoolSize;
     private final TusRequestCustomizer customizer;
     private final TusHttpClientCustomizer httpClientOptions;
 
@@ -27,10 +31,14 @@ public final class TusClientOptions {
         this.url = builder.url;
         this.chunkSize = validateChunkSize(builder.chunkSize, "chunkSize");
         this.checksumAlgorithm = builder.checksumAlgorithm;
-        this.maxRetries = builder.maxRetries;
-        this.retryBackoff = builder.retryBackoff;
-        this.retryBackoffMax = builder.retryBackoffMax;
-        this.parallelism = builder.parallelism;
+        this.maxRetries = atLeast(0, builder.maxRetries, "maxRetries");
+        this.retryBackoff = notNegative(builder.retryBackoff, "retryBackoff");
+        this.retryBackoffMax = notNegative(builder.retryBackoffMax, "retryBackoffMax");
+        this.parallelism = atLeast(1, builder.parallelism, "parallelism");
+        this.idleTimeout = notNegative(builder.idleTimeout, "idleTimeout");
+        this.maxPoolSize = builder.maxPoolSize == null
+                ? Math.max(PoolOptions.DEFAULT_MAX_POOL_SIZE, parallelism)
+                : atLeast(1, builder.maxPoolSize, "maxPoolSize");
         this.connectTimeout = builder.connectTimeout;
         this.requestTimeout = builder.requestTimeout;
         this.customizer = builder.customizer;
@@ -56,6 +64,20 @@ public final class TusClientOptions {
                     + " bytes (one chunk must fit in a single buffer), was " + chunkSize);
         }
         return chunkSize;
+    }
+
+    static int atLeast(int minimum, int value, String what) {
+        if (value < minimum) {
+            throw new IllegalArgumentException(what + " must be at least " + minimum + ", was " + value);
+        }
+        return value;
+    }
+
+    private static Duration notNegative(Duration value, String what) {
+        if (value == null || value.isNegative()) {
+            throw new IllegalArgumentException(what + " must not be negative, was " + value);
+        }
+        return value;
     }
 
     public String url() {
@@ -94,6 +116,14 @@ public final class TusClientOptions {
         return Optional.ofNullable(requestTimeout);
     }
 
+    public Duration idleTimeout() {
+        return idleTimeout;
+    }
+
+    public int maxPoolSize() {
+        return maxPoolSize;
+    }
+
     public Optional<TusRequestCustomizer> customizer() {
         return Optional.ofNullable(customizer);
     }
@@ -112,6 +142,8 @@ public final class TusClientOptions {
         private int parallelism = 1;
         private Duration connectTimeout;
         private Duration requestTimeout;
+        private Duration idleTimeout = Duration.ofMinutes(5);
+        private Integer maxPoolSize;
         private TusRequestCustomizer customizer;
         private TusHttpClientCustomizer httpClientOptions;
 
@@ -156,6 +188,24 @@ public final class TusClientOptions {
 
         public Builder requestTimeout(Duration requestTimeout) {
             this.requestTimeout = requestTimeout;
+            return this;
+        }
+
+        /**
+         * Closes a connection on which nothing has been sent or received for this long, so that an
+         * upload resumes on a new one instead of waiting for ever. Zero disables it.
+         */
+        public Builder idleTimeout(Duration idleTimeout) {
+            this.idleTimeout = idleTimeout;
+            return this;
+        }
+
+        /**
+         * The largest number of HTTP/1.1 connections to the server, shared by all uploads of the
+         * client. The default is 5, or {@code parallelism} if that is more.
+         */
+        public Builder maxPoolSize(int maxPoolSize) {
+            this.maxPoolSize = maxPoolSize;
             return this;
         }
 
