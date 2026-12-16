@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +16,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,8 +29,11 @@ import io.quarkiverse.http.tus.client.error.TusServerErrorException;
 import io.quarkiverse.http.tus.client.model.TusUploadProgress;
 import io.quarkiverse.http.tus.client.source.UploadSource;
 import io.smallrye.mutiny.Multi;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpClientAgent;
+import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.NetServer;
@@ -351,6 +356,41 @@ class TusClientRobustnessTest {
             client.upload(TusUploadRequest.builder(UploadSource.oneShot(source, -1)).chunkSize(4).build())
                     .await().atMost(TIMEOUT);
         }
+    }
+
+    /** The thread that sends a request may be slower than the server that answers it. */
+    @Test
+    void aResponseMayBeOverBeforeTheSenderContinues() {
+        server.handle("PATCH", "/tus/u1", r -> answer(204, "Upload-Offset", "4"));
+        TusProtocolClient client = new TusProtocolClient(withSlowSender(vertx), TusTarget.builder(server.url()).build());
+        closeables.add(client::close);
+
+        assertEquals(4, client.patch(server.url() + "/u1", 0, Multi.createFrom().item(Buffer.buffer("abcd")),
+                TusPatchOptions.builder().build()).await().atMost(TIMEOUT));
+    }
+
+    /** The calling thread sends the requests of its HTTP clients, and then pauses. */
+    private static Vertx withSlowSender(Vertx vertx) {
+        UnaryOperator<Object> pause = response -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return response;
+        };
+        // Unlike the future of Vert.x, a succeeded future runs its listeners on the calling thread.
+        UnaryOperator<Object> open = opening -> Future.succeededFuture(intercept(HttpClientRequest.class,
+                (HttpClientRequest) ((Future<?>) opening).toCompletionStage().toCompletableFuture().join(), "send", pause));
+        return intercept(Vertx.class, vertx, "createHttpClient", httpClient -> intercept(HttpClientAgent.class,
+                (HttpClientAgent) httpClient, "request", open));
+    }
+
+    private static <T> T intercept(Class<T> type, T delegate, String methodName, UnaryOperator<Object> onResult) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type }, (proxy, method, args) -> {
+            Object result = method.invoke(delegate, args);
+            return method.getName().equals(methodName) ? onResult.apply(result) : result;
+        }));
     }
 
     @Test
