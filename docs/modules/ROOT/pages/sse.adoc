@@ -1,172 +1,144 @@
-= SSE Upload Progress
+= Show Upload Progress
+:description: Stream the progress of an upload to a browser with Server-Sent Events.
 
 include::./includes/attributes.adoc[]
 
-The extension provides optional Server-Sent Events (SSE) endpoints for streaming real-time upload progress to clients. This is useful for building progress bars and upload status indicators in web applications.
+The server can stream the progress of an upload to a browser with Server-Sent Events (SSE).
+This is useful in two cases:
 
-SSE is a convenience, not the integration contract. The extension's contract is its xref:cdi-events.adoc[CDI lifecycle events], which fire whether or not SSE is enabled; the bundled SSE endpoints are one consumer of them. An application that wants a different transport -- its own SSE, a WebSocket, a webhook, a message queue -- observes the CDI events directly and needs nothing from this page.
+* The page that shows the progress is not the one that uploads.
+* Your server works on the file after the upload.
 
-== Enabling SSE
+The page that uploads knows its progress from its TUS client.
 
-SSE is enabled by default. To disable it:
+To use another transport, such as WebSockets, observe the xref:cdi-events.adoc[CDI events] instead.
 
-[source,properties]
-----
-quarkus.http-tus.sse-enabled=false
-----
+== Show a progress bar
 
-When disabled, the SSE beans and endpoints are not registered at all (build-time decision).
+`+GET /tus/progress/{uploadId}+` sends an `upload-progress` event for each chunk:
 
-== Access Control
-
-Both streams require the upload to exist, and — when `quarkus.http-tus.auth-enabled` is `true` — to belong to the caller. An unknown, malformed or unowned upload ID is answered with `404`, indistinguishable from a missing upload so the endpoint cannot be used to probe for other users' upload IDs.
-
-Only one subscriber is tracked per upload ID. Opening a second stream for the same upload closes the first, so a client that reconnects replaces its own stream rather than leaking the previous connection.
-
-== SSE Endpoints
-
-=== Event Stream
-
-`GET /tus/events/{uploadId}`
-
-Opens a persistent SSE connection for the given upload, carrying its lifecycle:
-
-* `connected` — sent immediately on subscribe
-* `progress` — one per chunk written, with `bytesUploaded`, `totalBytes` and `chunkSize`
-* `complete` — the upload finished; a final `progress` at 100% precedes it
-* `terminated` — the client deleted the upload
-
-The server closes the stream after `complete` or `terminated`, which also releases the subscription -- unless the upload was held open (see <<held-open-streams>>).
-A client that subscribes when the upload is already complete gets `complete` at once. A final upload of a concatenation gets `complete` when the server has joined its parts.
-For a progress bar alone, prefer the progress stream below.
-
-.Client-side JavaScript
-[source,javascript]
-----
-const uploadId = "550e8400-e29b-41d4-a716-446655440000";
-const eventSource = new EventSource(`/tus/events/${uploadId}`);
-
-eventSource.addEventListener("connected", (e) => {
-    console.log("Connected to upload stream");
-});
-
-eventSource.addEventListener("progress", (e) => {
-    const data = JSON.parse(e.data);
-    const percent = (data.bytesUploaded / data.totalBytes * 100).toFixed(1);
-    console.log(`Progress: ${percent}%`);
-});
-
-eventSource.addEventListener("complete", (e) => {
-    console.log("Upload complete!");
-    eventSource.close();
-});
-
-eventSource.addEventListener("terminated", (e) => {
-    console.log("Upload was deleted");
-    eventSource.close();
-});
-----
-
-=== Progress Stream
-
-`GET /tus/progress/{uploadId}`
-
-Opens an SSE connection that streams `upload-progress` events as chunks are written. Unlike the event stream above, this endpoint is focused specifically on progress data and delivers structured JSON payloads suitable for progress bars.
-
-[source,bash]
-----
-curl http://localhost:8080/tus/progress/550e8400-e29b-41d4-a716-446655440000
-----
-
-Each `upload-progress` event carries the bytes stored so far, the declared size and the integer percentage:
-
-.Event payload
 [source,json]
 ----
 {"percentage": 50, "uploadedBytes": 524288, "totalBytes": 1048576}
 ----
 
-A subscriber that connects mid-upload receives the current state at once. The stream closes when the upload completes (after the 100% event) or is discarded.
-
-== SSE Event Types
-
-[cols="1,2"]
-|===
-| Event | Description
-
-| `connected`
-| Sent immediately when the SSE connection is established
-
-| `progress`
-| Sent after each chunk is written; includes bytes uploaded, total bytes and the size of the chunk
-
-| `complete`
-| Sent when the upload reaches 100%; the SSE connection closes after this event
-
-| `terminated`
-| Sent when the client deletes the upload; the SSE connection closes after this event
-|===
-
-== Custom Events
-
-The `io.quarkiverse.http.tus.sse.TusSseService` bean has a method for sending custom events to connected clients:
-
-[source,java]
-----
-@Inject
-TusSseService sseService;
-
-void notifyScanComplete(String uploadId) {
-    sseService.sendUploadEvent(uploadId, "scan-complete",
-            "{\"clean\": true, \"scanner\": \"clamav\"}");
-}
-----
-
-Clients can listen for custom events by name:
-
 [source,javascript]
 ----
-eventSource.addEventListener("scan-complete", (e) => {
-    const result = JSON.parse(e.data);
-    console.log(`Scan result: ${result.clean ? "clean" : "infected"}`);
+const progress = new EventSource(`/tus/progress/${uploadId}`);
+
+progress.addEventListener("upload-progress", (e) => {
+    const { percentage } = JSON.parse(e.data);
+    progressBar.value = percentage;
+    if (percentage === 100) {
+        progress.close();
+    }
 });
 ----
 
-[#held-open-streams]
-== Held-Open Streams
+The first event comes at once and shows where the upload is. The server closes the stream after the event with 100 percent, or when the upload is deleted.
+The stream of a final upload shows 0 percent until the server has joined the parts, and then 100 percent.
 
-The upload finishing is not always the story finishing. A server that keeps working after the last byte -- moving the file to its real destination, scanning it, transcoding it -- may want to report that work on the same stream, but by default the server closes the stream the moment the upload completes, so events sent afterwards are lost.
+== Follow all events of an upload
 
-Holding the stream open changes that. Call `holdOpen` any time before the upload completes -- typically from a `TusUploadCreatedEvent` observer -- and completion starts a timeout instead of closing the stream. Send whatever custom events the pipeline produces, then call `finish` when it is done:
+`+GET /tus/events/{uploadId}+` sends these events:
+
+[cols="1,3,2"]
+|===
+| Event | Sent when | Data
+
+| `connected`
+| The stream is open
+| `uploadId`
+
+| `progress`
+| The server has stored a chunk
+| `bytesUploaded`, `totalBytes`, `chunkSize`
+
+| `complete`
+| The server has all bytes, or has joined the parts of a final upload
+| `bytesUploaded`, `totalBytes`
+
+| `terminated`
+| A client has deleted the upload
+| None
+|===
+
+The server closes the stream after `complete` and `terminated`.
+If the upload is already complete, the client gets `complete` at once.
+
+[source,javascript]
+----
+const events = new EventSource(`/tus/events/${uploadId}`);
+
+events.addEventListener("complete", () => {
+    console.log("The upload is complete");
+    events.close();
+});
+----
+
+NOTE: An `EventSource` connects again when the server closes the stream. Call `close()` when you receive the last event.
+
+== Send your own events
+
+Inject `TusSseService` to send events of your application to the clients of `+/tus/events/{uploadId}+`:
 
 [source,java]
 ----
+import io.quarkiverse.http.tus.sse.TusSseService;
+
 @Inject
 TusSseService sseService;
 
+void onScanned(String uploadId) {
+    sseService.sendUploadEvent(uploadId, "scanned", "{\"clean\": true}");
+}
+----
+
+[#held-open-streams]
+== Keep the stream open after the upload
+
+If your server works on the file after the upload, keep the stream open to report the result:
+
+. Call `holdOpen` before the upload is complete.
+. Send your events.
+. Call `finish` when the work is done.
+
+[source,java]
+----
 void onCreated(@Observes TusUploadCreatedEvent event) {
     sseService.holdOpen(event.uploadId());
 }
 
 void onCompleted(@Observes TusUploadCompletedEvent event) {
-    sseService.sendUploadEvent(event.uploadId(), "relocating",
-            "{\"target\": \"cold-storage\"}");
-    archiveService.move(event.uploadId())
-            .subscribe().with(done -> {
-                sseService.sendUploadEvent(event.uploadId(), "archived", "{}");
-                sseService.finish(event.uploadId());
-            });
+    archive.store(event.uploadId()).subscribe().with(
+            done -> report(event.uploadId(), "archived"),
+            failure -> report(event.uploadId(), "failed"));
+}
+
+private void report(String uploadId, String result) {
+    sseService.sendUploadEvent(uploadId, result, "{}");
+    sseService.finish(uploadId);
 }
 ----
 
-If `finish` never comes, the server closes the stream anyway after `quarkus.http-tus.sse-hold-open-timeout` (default 5 minutes), counted from the completion event, so an abandoned pipeline cannot leak the connection. `finish` is idempotent and harmless on an upload that was never held open. A client should therefore treat the stream's closure -- not the `complete` event -- as the end of the story:
+If you do not call `finish`, the server closes the stream after `quarkus.http-tus.sse-hold-open-timeout`.
+The time starts when the upload is complete. The default is 5 minutes.
 
-[source,javascript]
-----
-eventSource.addEventListener("archived", (e) => {
-    console.log("File archived");
-    eventSource.close();
-});
-----
+== Limit access
 
-Termination is unaffected: a deleted upload always closes its stream.
+If `quarkus.http-tus.auth-enabled` is `true`, only the user who created the upload can open its streams.
+Other users get status `404`, as if the upload did not exist.
+
+A browser cannot send an `Authorization` header with `EventSource`.
+Use a session cookie, or a library that reads the stream with `fetch`.
+
+Each stream has one client. If a second client opens the same stream, the server closes the first one.
+
+== Disable the streams
+
+Set this property when you build the application:
+
+[source,properties]
+----
+quarkus.http-tus.sse-enabled=false
+----

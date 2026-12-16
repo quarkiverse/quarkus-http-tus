@@ -1,170 +1,104 @@
-= Parallel Uploads via Concatenation
+= Upload in Parallel
+:description: Split a large file into parts, upload them at the same time and let the server join them.
 
 include::./includes/attributes.adoc[]
 
-The TUS `concatenation` extension enables parallel uploads by splitting a large file into multiple parts, uploading them concurrently, and merging them server-side into a single final upload. This can significantly speed up uploads on high-bandwidth connections.
+A client can split a file into parts, upload the parts at the same time, and ask the server to join them.
+This is faster if one connection cannot use the whole bandwidth, for example over a long distance.
 
-== How It Works
+== Use a client library
 
-[source,text]
-----
-Client                                          Server
-  |                                               |
-  |--- POST (partial, part1) -------------------->|  201 + Location /tus/{id1}
-  |--- POST (partial, part2) -------------------->|  201 + Location /tus/{id2}
-  |--- POST (partial, part3) -------------------->|  201 + Location /tus/{id3}
-  |                                               |
-  |--- PATCH /tus/{id1} (bytes 0-N) ------------>|  204 (concurrent)
-  |--- PATCH /tus/{id2} (bytes 0-N) ------------>|  204 (concurrent)
-  |--- PATCH /tus/{id3} (bytes 0-N) ------------>|  204 (concurrent)
-  |                                               |
-  |--- POST (final; /tus/{id1} /tus/{id2} ...) ->|  201 + Location /tus/{finalId}
-  |                                               |
-  |--- HEAD /tus/{finalId} --------------------->|  200 (merged, complete)
-----
-
-1. **Create partial uploads** -- one POST per part, each with `Upload-Concat: partial`
-2. **Upload data in parallel** -- each part can be uploaded concurrently via PATCH
-3. **Merge** -- a single POST with `Upload-Concat: final; /tus/{id1} /tus/{id2} /tus/{id3}` merges all parts
-
-Each partial may be referenced only once, and a single merge may reference at most `quarkus.http-tus.max-concat-parts` (default 1000) of them. Both violations are rejected with 400.
-
-== Step-by-Step with curl
-
-=== 1. Create Partial Uploads
-
-[source,bash]
-----
-# Part 1 (first 1MB)
-curl -X POST http://localhost:8080/tus \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Length: 1048576" \
-  -H "Upload-Concat: partial" \
-  -i
-# -> Location: /tus/aaa-...
-
-# Part 2 (second 1MB)
-curl -X POST http://localhost:8080/tus \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Length: 1048576" \
-  -H "Upload-Concat: partial" \
-  -i
-# -> Location: /tus/bbb-...
-
-# Part 3 (final 500KB)
-curl -X POST http://localhost:8080/tus \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Length: 512000" \
-  -H "Upload-Concat: partial" \
-  -i
-# -> Location: /tus/ccc-...
-----
-
-=== 2. Upload Data in Parallel
-
-Run these in separate terminals or as background processes:
-
-[source,bash]
-----
-# Upload part 1
-curl -X PATCH http://localhost:8080/tus/aaa-... \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Offset: 0" \
-  -H "Content-Type: application/offset+octet-stream" \
-  --data-binary @part1.bin &
-
-# Upload part 2
-curl -X PATCH http://localhost:8080/tus/bbb-... \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Offset: 0" \
-  -H "Content-Type: application/offset+octet-stream" \
-  --data-binary @part2.bin &
-
-# Upload part 3
-curl -X PATCH http://localhost:8080/tus/ccc-... \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Offset: 0" \
-  -H "Content-Type: application/offset+octet-stream" \
-  --data-binary @part3.bin &
-
-wait  # Wait for all uploads to complete
-----
-
-=== 3. Merge into Final Upload
-
-[source,bash]
-----
-curl -X POST http://localhost:8080/tus \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Concat: final; /tus/aaa-... /tus/bbb-... /tus/ccc-..." \
-  -i
-# -> 201 Created
-# -> Location: /tus/final-...
-----
-
-=== 4. Verify the Result
-
-[source,bash]
-----
-curl -X HEAD http://localhost:8080/tus/final-... \
-  -H "Tus-Resumable: 1.0.0" \
-  -i
-# -> Upload-Offset: 2609152
-# -> Upload-Length: 2609152
-# -> Upload-Concat: final;/tus/aaa-... /tus/bbb-... /tus/ccc-...
-----
-
-Until the concatenation ends, a HEAD on the final upload sends no `Upload-Offset` header, as the concatenation extension requires.
-
-== JavaScript Client Example
-
-Using the official https://github.com/tus/tus-js-client[tus-js-client] with parallel uploads:
+In a browser, set `parallelUploads` of https://github.com/tus/tus-js-client[tus-js-client]:
 
 [source,javascript]
 ----
 import * as tus from "tus-js-client";
 
-const file = document.getElementById("fileInput").files[0];
-
 const upload = new tus.Upload(file, {
-  endpoint: "http://localhost:8080/tus",
-  chunkSize: 5 * 1024 * 1024,    // 5MB chunks
-  parallelUploads: 3,             // Upload 3 parts concurrently
-  retryDelays: [0, 1000, 3000],
-  metadata: {
-    filename: file.name,
-    filetype: file.type,
-  },
-  onProgress: (bytesUploaded, bytesTotal) => {
-    const pct = ((bytesUploaded / bytesTotal) * 100).toFixed(1);
-    console.log(`${pct}% uploaded`);
-  },
-  onSuccess: () => {
-    console.log("Upload complete:", upload.url);
-  },
-  onError: (error) => {
-    console.error("Upload failed:", error);
-  },
+    endpoint: "/tus",
+    chunkSize: 5 * 1024 * 1024,
+    parallelUploads: 3,
+    metadata: { filename: file.name, filetype: file.type },
+    onSuccess: () => console.log("Uploaded to", upload.url),
+    onError: (error) => console.error(error),
 });
 
 upload.start();
 ----
 
-When `parallelUploads > 1`, tus-js-client automatically:
+In a Quarkus application, set `parallelism` of the xref:client.adoc#parallel[TUS client].
 
-1. Splits the file into parts
-2. Creates partial uploads for each
-3. Uploads parts concurrently
-4. Sends the final concatenation request
+On the server, observe `TusConcatenationCompletedEvent` to get the joined file. See xref:uploaded-files.adoc[Use the Uploaded Files].
 
-== Unfinished Concatenation
+== Follow the protocol step by step
 
-If some partial uploads are still in progress when you send the final concatenation request, the server supports **concatenation-unfinished**: it creates a pending final upload and auto-merges when all partials complete. Check progress via HEAD on the final upload ID.
+. Create a file, and split it into two parts:
++
+[source,bash]
+----
+head -c 1500000 /dev/urandom > file.bin
+head -c 1000000 file.bin > part1.bin
+tail -c 500000 file.bin > part2.bin
+----
 
-== Performance Tips
+. Create a partial upload for each part:
++
+[source,bash]
+----
+create() {
+  curl -s -D - -o /dev/null -X POST http://localhost:8080/tus \
+    -H "Tus-Resumable: 1.0.0" -H "Upload-Concat: partial" -H "Upload-Length: $1" \
+    | tr -d '\r' | awk 'tolower($1) == "location:" { print $2 }'
+}
+part1=$(create 1000000)
+part2=$(create 500000)
+----
 
-* **Part count:** 3-5 parts is typically optimal. More parts add overhead; fewer parts limit parallelism.
-* **Part sizing:** Equal-sized parts maximize throughput. Make the last part smaller if the file size isn't evenly divisible.
-* **Chunk size:** Each partial upload can itself use chunked PATCH requests for resumability. Set `quarkus.http-tus.max-chunk-size` appropriately.
-* **Network:** Parallel uploads help most on high-bandwidth, high-latency connections where a single TCP stream can't saturate the link.
-* **Server-side merge:** The merge operation copies data sequentially. For very large uploads (> 1GB), ensure sufficient disk I/O capacity and temporary storage.
+. Upload both parts at the same time:
++
+[source,bash]
+----
+send() {
+  curl -X PATCH "http://localhost:8080$1" \
+    -H "Tus-Resumable: 1.0.0" -H "Upload-Offset: 0" \
+    -H "Content-Type: application/offset+octet-stream" --data-binary "@$2"
+}
+send "$part1" part1.bin &
+send "$part2" part2.bin &
+wait
+----
+
+. Join the parts. Their order in the header is the order of their bytes in the file.
++
+[source,bash]
+----
+curl -i -X POST http://localhost:8080/tus \
+  -H "Tus-Resumable: 1.0.0" \
+  -H "Upload-Concat: final;$part1 $part2"
+----
+
+The `Location` header of the last response is the URL of the final upload.
+The server removes the partial uploads after it has joined them.
+
+== Know the rules
+
+* A request can name at most `quarkus.http-tus.max-concat-parts` parts, and each part only once. Otherwise the server answers with status `400`.
+* The total length must not exceed `quarkus.http-tus.max-size`.
+* The metadata belongs to the request that joins the parts.
+* A client cannot send bytes to a final upload.
+
+== Join parts that are not complete
+
+A client can ask for the final upload before all parts are complete. This is the `concatenation-unfinished` extension.
+
+The server does not join the parts by itself when the last one is complete.
+It joins them when it receives the next HEAD request for the final upload.
+Until then, the answer to a HEAD request has no `Upload-Offset` header.
+
+NOTE: The client has to send this HEAD request. Otherwise the parts expire, and the file is lost.
+
+== Plan the resources
+
+* Three to five parts are a good start. More parts need more connections.
+* The bundled store copies the parts to join them. For a short time, the file needs twice its size on the disk.
+* The client waits for the answer while the server joins the parts. Proxies and clients need a timeout that is long enough.

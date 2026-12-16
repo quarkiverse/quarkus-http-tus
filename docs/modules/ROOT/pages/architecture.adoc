@@ -1,42 +1,50 @@
 = Architecture
-:description: C4 model of the quarkus-http-tus extensions, from system context down to sequence diagrams of the key flows.
+:description: The parts of the quarkus-http-tus extensions, and how an upload moves through them.
 
-This page describes the extensions with the https://c4model.com/[C4 model]: context, containers and components as diagrams, then the code level as sequence diagrams of the three flows that matter most. Sources are in `docs/diagrams/` and render with `scripts/render-diagrams.sh`.
+include::./includes/attributes.adoc[]
 
-== Level 1: System context
+This page shows how the extensions work inside. You do not need it to use them.
+The diagrams follow the https://c4model.com/[C4 model], from the whole system to the code.
 
-An application built with quarkus-http-tus sits between upload clients and wherever the bytes end up. The extension owns the protocol; your application owns the destination.
+== System
 
-image::c4-context.svg[System context,align="center"]
+Clients upload to your application. The extension handles the protocol, and your application decides what happens to the files.
 
-== Level 2: Containers
+image::c4-context.svg[Upload clients send files to an application built with quarkus-http-tus. The application keeps them in storage.,align="center"]
 
-Inside the application there are two independent extensions, the server and the client, plus your own code: observers of the lifecycle events and, if the bundled local file store does not suit, an `UploadStore` alternative. See xref:storage-spi.adoc[Custom Storage Backends] and xref:client.adoc[TUS Client].
+== Extensions
 
-image::c4-container.svg[Containers,align="center"]
+The server and the client are two separate extensions, and neither needs the other.
+Your code observes the events of the server. It can also replace the bundled store. See xref:storage-spi.adoc[Write a Storage Backend].
 
-== Level 3: Components of the server runtime
+image::c4-container.svg[The application has the server extension and the client extension next to its own event observers and its own upload store.,align="center"]
 
-The server runtime is split by responsibility. `TusUploadResource` does HTTP only. `UploadWriter` owns one chunk's staged write. `UploadConcatenator` owns the merge and its lock dance. `UploadEvents` is the only component that fires CDI events, and it also feeds the SSE stream. Everything about bytes goes through the `UploadStore` SPI.
+== Components of the server
 
-image::c4-component.svg[Components,align="center"]
+`TusUploadResource`:: Handles the HTTP requests and checks the rules of the protocol.
+`UploadWriter`:: Writes one chunk. It stages the bytes, and then commits or aborts them.
+`UploadConcatenator`:: Joins partial uploads while it holds the locks of all of them.
+`UploadEvents`:: Fires the CDI events and feeds the progress streams. No other component does this.
+`UploadStore`:: Keeps the bytes and the records. This is the interface that you can implement.
 
-== Level 4: Code, as sequence diagrams
+image::c4-component.svg[The upload resource uses the writer and the concatenator. These use the upload store and the upload events.,align="center"]
 
-=== Create, then one PATCH through the staged write
+== Create an upload and send a chunk
 
-The path a chunk takes from the request through the lock, the stream, the digest, and the commit-or-abort decision, to the events and the response. This is the sequence the xref:storage-spi.adoc#_why_writes_are_staged[staged write] exists for.
+The server does not know whether a checksum is correct until it has received the last byte.
+It therefore stages the bytes first. It moves the offset only when it commits them. See xref:storage-spi.adoc#staged-writes[Staged writes].
 
-image::seq-patch.svg[PATCH sequence,align="center"]
+image::seq-patch.svg[A POST creates the upload. A PATCH takes the lock and stages the bytes. It then commits or aborts them and releases the lock.,align="center"]
 
-=== Parallel upload via concatenation
+== Join partial uploads
 
-Partials upload concurrently, then a final request names them. The merge happens under the final's lock and every partial's lock, and it is reached from both the final POST and a later HEAD, so an unfinished final completes on its own once the partials do. See xref:parallel-uploads.adoc[Parallel Uploads].
+The request that creates the final upload joins the parts if all of them are complete.
+Otherwise, the first HEAD request on the final upload after the last part is complete joins them. See xref:parallel-uploads.adoc[Upload in Parallel].
 
-image::seq-concatenation.svg[Concatenation sequence,align="center"]
+image::seq-concatenation.svg[The client creates and fills partial uploads and then asks for the final one. The concatenator locks all of them and joins and removes the parts.,align="center"]
 
-=== Client: resumable upload with a HEAD resync
+== Continue after a failure in the client
 
-The high-level `TusClient.upload()` loop: capabilities, create, chunk PATCHes with progress, and what happens on a retryable failure. The server's offset from a HEAD is the truth the loop resumes from, with one retry budget shared across the whole upload.
+The client asks the server for the offset after each failure, and continues from there. See xref:client.adoc#retries[Failures and retries].
 
-image::seq-client-resume.svg[Client resume sequence,align="center"]
+image::seq-client-resume.svg[The client sends chunks. After a failure it waits and asks for the offset with a HEAD request. It then sends the rest.,align="center"]

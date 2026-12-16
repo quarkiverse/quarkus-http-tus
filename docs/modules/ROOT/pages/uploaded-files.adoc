@@ -1,0 +1,125 @@
+= Use the Uploaded Files
+:description: Find, validate and move the files that clients upload to the quarkus-http-tus server.
+
+include::./includes/attributes.adoc[]
+
+The extension stores an upload until it expires. Your application moves the file to its destination before that.
+
+== Find the file
+
+The bundled store writes each upload to the file `+{upload-dir}/{uploadId}+`.
+The `+{upload-dir}+` is the value of `quarkus.http-tus.store.local.upload-dir`.
+Next to the file, `+{uploadId}.meta+` has the record of the upload. Do not change that file.
+
+If you use a xref:storage-spi.adoc[storage backend of your own], read the bytes from there.
+
+== Move the file when the upload is complete
+
+Two events tell you that a file is ready:
+
+* `TusUploadCompletedEvent` for an upload that the client sent as a whole. The parts of a parallel upload fire this event too, with `partial()` set to `true`.
+* `TusConcatenationCompletedEvent` for the final upload that the server joined from its parts.
+
+Observe both, or your application misses the files of clients that upload in parallel:
+
+[source,java]
+----
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+import io.quarkiverse.http.tus.event.TusConcatenationCompletedEvent;
+import io.quarkiverse.http.tus.event.TusUploadCompletedEvent;
+
+@ApplicationScoped
+public class UploadCollector {
+
+    @ConfigProperty(name = "quarkus.http-tus.store.local.upload-dir")
+    Path uploads;
+
+    @ConfigProperty(name = "app.documents-dir")
+    Path documents;
+
+    void onCompleted(@Observes TusUploadCompletedEvent event) {
+        if (event.partial()) {
+            return;
+        }
+        collect(event.uploadId());
+    }
+
+    void onConcatenated(@Observes TusConcatenationCompletedEvent event) {
+        collect(event.finalUploadId());
+    }
+
+    private void collect(String uploadId) {
+        try {
+            Files.move(uploads.resolve(uploadId), documents.resolve(uploadId));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}
+----
+
+The extension removes the record of the upload when the upload expires.
+
+If both directories are on the same file system, the move is immediate.
+Otherwise it copies the bytes, and the client waits for the response meanwhile.
+For slow work, see xref:cdi-events.adoc#slow-work[Do slow work].
+
+[#file-name]
+== Get the name of the file
+
+Clients send the name and the type of the file as metadata. The keys are a convention between client and server. Many clients use `filename` and `filetype`.
+
+[source,java]
+----
+import java.util.Map;
+
+import io.quarkiverse.http.tus.TusMetadata;
+
+Map<String, String> metadata = TusMetadata.parse(event.metadata()).orElse(Map.of());
+String filename = metadata.get("filename");
+----
+
+WARNING: The metadata comes from the client. Do not use the file name as a path, because it can contain `../`. Use the ID of the upload as the file name, and keep the original name in your database. Do not trust the declared type either.
+
+The server refuses metadata that exceeds one of these limits, with status `400`:
+
+* 8192 bytes for the whole `Upload-Metadata` header
+* 20 entries
+* 64 characters for a key
+* 4096 bytes for a decoded value
+
+== Do not miss an upload
+
+The event is lost if your application stops after the last byte is stored and before the observer has run.
+If every file counts, look for complete uploads when your application starts.
+With the bundled store, compare the size of the files in the upload directory with your own records.
+
+== Know when uploads are removed
+
+The server removes uploads in these cases:
+
+[cols="1,2,2"]
+|===
+| Uploads | When | Property
+
+| All, complete or not
+| 24 hours after creation
+| `quarkus.http-tus.expiration`
+
+| Incomplete only
+| 6 hours after the last chunk
+| `quarkus.http-tus.stale-upload-timeout`
+|===
+
+The server looks for such uploads every hour.
+It fires no CDI event when it removes one.
+A request for an upload that has expired gets status `410`, and `404` after the server has removed it.

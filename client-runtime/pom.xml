@@ -8,7 +8,7 @@
   </parent>
   <artifactId>quarkus-http-tus-client</artifactId>
   <name>Quarkus HTTP TUS - Client</name>
-  <description>TUS resumable upload client for Quarkus</description>
+  <description>Send large files to a server, and continue where the upload stopped after a connection failure</description>
 
   <dependencies>
     <dependency>

@@ -1,59 +1,24 @@
 = Quarkus HTTP TUS
+:description: Receive resumable file uploads in a Quarkus application with the TUS protocol.
 
 include::./includes/attributes.adoc[]
 
-A Quarkus extension implementing the https://tus.io/protocols/resumable-upload[TUS resumable upload protocol] (v1.0.0). TUS is an open protocol for resumable file uploads, allowing interrupted uploads to be resumed without re-uploading the entire file.
+https://tus.io/protocols/resumable-upload[TUS] is an open protocol for resumable file uploads over HTTP.
+If the connection breaks, the client asks the server how many bytes it has, and continues from there.
 
-== Supported TUS Extensions
+Two Quarkus extensions implement version 1.0.0 of the protocol:
 
-[cols="1,3"]
-|===
-| Extension | Description
-
-| `creation`
-| Create new uploads via POST
-
-| `termination`
-| Delete incomplete uploads via DELETE
-
-| `checksum`
-| Validate data integrity with SHA-1, MD5, or SHA-256
-
-| `expiration`
-| Automatic cleanup of incomplete uploads after a configurable period
-
-| `concatenation`
-| Merge multiple partial uploads into a single final upload
-
-| `creation-with-upload`
-| Upload data inline with the creation POST request
-
-| `creation-defer-length`
-| Declare the upload size with a later PATCH
-
-| `concatenation-unfinished`
-| Request the final upload while its partial uploads are still in progress
-|===
-
-The only extension of the protocol that is not supported yet is `checksum-trailer`. It needs HTTP request trailers, which Vert.x adds in version 5.3. See xref:configuration.adoc#checksum-trailers[Checksum Trailers].
+* `quarkus-http-tus` receives uploads. This page shows how to use it.
+* `quarkus-http-tus-client` sends uploads to a TUS server. See xref:client.adoc[Upload to a TUS Server].
 
 == Prerequisites
 
 * Java 21 or later
-* Quarkus 4.0 or later. The tests use Quarkus {quarkus-version}. The extension does not support Quarkus 3.
+* Quarkus 4.0 or later. The tests use Quarkus {quarkus-version}.
 
-== Installation
+== Add the extension
 
-Add the extension dependency to your project.
-
-=== Gradle
-
-[source,kotlin,subs=attributes+]
-----
-implementation("io.quarkiverse.http.tus:quarkus-http-tus:{project-version}")
-----
-
-=== Maven
+With Maven:
 
 [source,xml,subs=attributes+]
 ----
@@ -64,44 +29,61 @@ implementation("io.quarkiverse.http.tus:quarkus-http-tus:{project-version}")
 </dependency>
 ----
 
-== Quick Start
+With Gradle:
 
-Once added, the extension automatically registers TUS protocol endpoints at `/tus`.
+[source,kotlin,subs=attributes+]
+----
+implementation("io.quarkiverse.http.tus:quarkus-http-tus:{project-version}")
+----
 
-=== Verify the Extension is Active
+The extension adds the TUS endpoints to your application at `/tus`.
+If you set `quarkus.http.root-path` or `quarkus.rest.path`, the endpoints are below that path.
 
+== Upload a file
+
+. Start your application in dev mode:
++
 [source,bash]
 ----
-curl -X OPTIONS http://localhost:8080/tus -i
+./mvnw quarkus:dev
 ----
 
-Expected response:
-
+. Ask the server what it supports:
++
+[source,bash]
+----
+curl -i -X OPTIONS http://localhost:8080/tus
+----
++
 [source]
 ----
 HTTP/1.1 204 No Content
 Tus-Resumable: 1.0.0
 Tus-Version: 1.0.0
 Tus-Max-Size: 107374182400
-Tus-Extension: creation,termination,checksum,expiration,concatenation,creation-with-upload,creation-defer-length
+Tus-Extension: creation,termination,checksum,expiration,concatenation,concatenation-unfinished,creation-with-upload,creation-defer-length
 Tus-Checksum-Algorithm: sha1,md5,sha256
 ----
 
-=== Upload a File
-
-Create an upload:
-
+. Create a file of 1 MiB to upload:
++
 [source,bash]
 ----
-curl -X POST http://localhost:8080/tus \
-  -H "Tus-Resumable: 1.0.0" \
-  -H "Upload-Length: 1048576" \
-  -H "Upload-Metadata: filename dGVzdC50eHQ=" \
-  -i
+head -c 1048576 /dev/urandom > chunk1.bin
 ----
 
-The response includes a `Location` header with the upload URL. If you set `quarkus.http.root-path` or `quarkus.rest.path`, the URL starts with that prefix:
-
+. Create an upload. The value of `filename` is `test.txt` in Base64.
++
+[source,bash]
+----
+curl -i -X POST http://localhost:8080/tus \
+  -H "Tus-Resumable: 1.0.0" \
+  -H "Upload-Length: 1048576" \
+  -H "Upload-Metadata: filename dGVzdC50eHQ="
+----
++
+The `Location` header of the response is the URL of the upload:
++
 [source]
 ----
 HTTP/1.1 201 Created
@@ -109,68 +91,85 @@ Location: /tus/550e8400-e29b-41d4-a716-446655440000
 Tus-Resumable: 1.0.0
 ----
 
-Upload data in chunks:
-
+. Send the bytes. Replace the ID with the one that you got.
++
 [source,bash]
 ----
-curl -X PATCH http://localhost:8080/tus/550e8400-e29b-41d4-a716-446655440000 \
+curl -i -X PATCH http://localhost:8080/tus/550e8400-e29b-41d4-a716-446655440000 \
   -H "Tus-Resumable: 1.0.0" \
   -H "Upload-Offset: 0" \
   -H "Content-Type: application/offset+octet-stream" \
-  --data-binary @chunk1.bin \
-  -i
+  --data-binary @chunk1.bin
 ----
 
-Check upload progress:
-
+. Ask how many bytes the server has:
++
 [source,bash]
 ----
-curl -X HEAD http://localhost:8080/tus/550e8400-e29b-41d4-a716-446655440000 \
-  -H "Tus-Resumable: 1.0.0" \
-  -i
+curl -I http://localhost:8080/tus/550e8400-e29b-41d4-a716-446655440000 \
+  -H "Tus-Resumable: 1.0.0"
 ----
++
+The `Upload-Offset` header is now equal to `Upload-Length`, so the upload is complete.
 
-=== React to Upload Events
+In a browser, use a TUS client library such as https://github.com/tus/tus-js-client[tus-js-client].
 
-The extension fires CDI events at each lifecycle point. Observe them in your application code:
+== React to an upload
+
+The extension fires a CDI event when an upload is complete.
+Add this bean to your application:
 
 [source,java]
 ----
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.http.tus.event.*;
+
+import io.quarkiverse.http.tus.event.TusUploadCompletedEvent;
+import io.quarkus.logging.Log;
 
 @ApplicationScoped
-public class UploadEventHandler {
-
-    void onCreated(@Observes TusUploadCreatedEvent event) {
-        Log.infof("Upload started: %s (%d bytes)", event.uploadId(), event.totalSize());
-    }
-
-    void onChunk(@Observes TusChunkReceivedEvent event) {
-        Log.infof("Chunk received for %s: %d bytes, offset now %d/%d",
-                event.uploadId(), event.chunkSize(), event.newOffset(), event.totalSize());
-    }
+public class UploadLogger {
 
     void onCompleted(@Observes TusUploadCompletedEvent event) {
-        Log.infof("Upload complete: %s (%d bytes)", event.uploadId(), event.totalSize());
-        // Trigger post-processing: virus scan, thumbnail generation, etc.
-    }
-
-    void onTerminated(@Observes TusUploadTerminatedEvent event) {
-        Log.infof("Upload terminated: %s", event.uploadId());
+        Log.infof("Upload %s is complete and has %d bytes", event.uploadId(), event.totalSize());
     }
 }
 ----
 
-See xref:cdi-events.adoc[CDI Lifecycle Events] for the full event reference.
+Upload another file, and look at the log.
 
-== What's Next?
+To read and move the file, see xref:uploaded-files.adoc[Use the Uploaded Files].
 
-* xref:configuration.adoc[Configuration Reference] -- all available configuration properties
-* xref:cdi-events.adoc[CDI Lifecycle Events] -- integrate upload events into your application
-* xref:storage-spi.adoc[Custom Storage Backends] -- implement your own storage (S3, database, etc.)
-* xref:sse.adoc[SSE Upload Progress] -- real-time progress streaming to clients
-* xref:authentication.adoc[Authentication] -- protect upload endpoints
-* xref:parallel-uploads.adoc[Parallel Uploads] -- speed up large uploads with concatenation
-* xref:client.adoc[TUS Client] -- drive uploads to a TUS server programmatically, with resume, checksum and parallelism
+[#protocol-extensions]
+== Supported protocol extensions
+
+[cols="1,3"]
+|===
+| Extension | What a client can do
+
+| `creation`
+| Create an upload
+
+| `creation-with-upload`
+| Send the first bytes in the request that creates the upload
+
+| `creation-defer-length`
+| Create an upload first, and declare its length later
+
+| `termination`
+| Delete an upload, whether it is complete or not
+
+| `checksum`
+| Send a SHA-1, MD5 or SHA-256 checksum with each chunk
+
+| `expiration`
+| See when the server will remove the upload, whether it is complete or not
+
+| `concatenation`
+| Upload the parts of a file in parallel, and join them
+
+| `concatenation-unfinished`
+| Ask the server to join parts that are not complete yet
+|===
+
+The `checksum-trailer` extension is not supported. See xref:configuration.adoc#checksum-trailers[Checksum trailers].

@@ -1,5 +1,5 @@
 name: "TUS resumable uploads"
-description: "Server for the tus 1.0.0 resumable-upload protocol: creation, termination, checksum, expiration, concatenation and defer-length, streaming bodies straight to a pluggable UploadStore"
+description: "Receive large file uploads that continue where they stopped after a connection failure"
 artifactId: "quarkus-http-tus"
 metadata:
   keywords:

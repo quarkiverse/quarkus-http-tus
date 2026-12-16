@@ -1,11 +1,19 @@
 * xref:index.adoc[Getting Started]
-* xref:architecture.adoc[Architecture]
-* xref:configuration.adoc[Configuration]
-* xref:cdi-events.adoc[CDI Lifecycle Events]
-* xref:storage-spi.adoc[Custom Storage Backends]
-* xref:sse.adoc[SSE Upload Progress]
-* xref:authentication.adoc[Authentication]
-* xref:parallel-uploads.adoc[Parallel Uploads]
-* xref:client.adoc[TUS Client]
-* xref:testing.adoc[Testing]
+
+.Server guides
+* xref:uploaded-files.adoc[Use the Uploaded Files]
+* xref:cdi-events.adoc[Observe Upload Events]
+* xref:sse.adoc[Show Upload Progress]
+* xref:authentication.adoc[Protect Uploads]
+* xref:parallel-uploads.adoc[Upload in Parallel]
+* xref:configuration.adoc[Choose Protocol Extensions]
+* xref:deployment.adoc[Deploy to Production]
+* xref:storage-spi.adoc[Write a Storage Backend]
+* xref:testing.adoc[Test Your Application]
+
+.Client guide
+* xref:client.adoc[Upload to a TUS Server]
+
+.Reference
 * xref:config-reference.adoc[Configuration Reference]
+* xref:architecture.adoc[Architecture]
