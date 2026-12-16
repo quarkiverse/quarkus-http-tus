@@ -18,6 +18,7 @@ import io.quarkiverse.httptus.spi.UploadNotFoundException;
 import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
+import io.smallrye.mutiny.infrastructure.Infrastructure;
 import io.vertx.core.buffer.Buffer;
 
 /**
@@ -26,8 +27,9 @@ import io.vertx.core.buffer.Buffer;
  * Extend this class in your own test module, return your store from {@link #store()}, and every
  * rule the extension relies on is checked against it: staged writes that do not move the offset
  * until committed, aborts that leave no trace, stale-offset rejection, concatenation, locking,
- * expiry cleanup. A store that passes will behave correctly under the extension; a store that
- * fails one of these will misbehave in a way the HTTP-level tests may not show.
+ * expiry cleanup. A store that fails one of these will misbehave in a way the HTTP-level tests may
+ * not show. What a test cannot see from outside stays the responsibility of the store: that no method
+ * blocks the thread that subscribes, and that locks are shared if several nodes share the storage.
  * <p>
  * The store is exercised the way the extension exercises it: records are built here and handed
  * to {@link UploadStore#createUpload}, and the store's lock is held around each staged write.
@@ -54,7 +56,10 @@ import io.vertx.core.buffer.Buffer;
  */
 public abstract class AbstractUploadStoreContractTest {
 
-    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    /** How long one call to the store may take. Override it for a slow backend. */
+    protected Duration timeout() {
+        return Duration.ofSeconds(10);
+    }
 
     /** The store under test. Called once per assertion; return the same instance each time. */
     protected abstract UploadStore store();
@@ -84,8 +89,8 @@ public abstract class AbstractUploadStoreContractTest {
                 .onItem().transform(s -> Buffer.buffer(s.getBytes(StandardCharsets.UTF_8)));
     }
 
-    protected static <T> T await(Uni<T> uni) {
-        return uni.await().atMost(TIMEOUT);
+    protected <T> T await(Uni<T> uni) {
+        return uni.await().atMost(timeout());
     }
 
     /**
@@ -171,7 +176,8 @@ public abstract class AbstractUploadStoreContractTest {
 
         assertNotNull(id);
         assertFalse(id.isBlank());
-        assertFalse(id.contains("/"), "createUpload must return an id, not a path or Location");
+        assertTrue(id.matches("[A-Za-z0-9_-][A-Za-z0-9._~-]{0,254}"),
+                "an id must be usable as one segment of a URL as it is, but was: " + id);
         UploadInfo found = info(id);
         assertEquals(42, found.getEntityLength());
         assertEquals(0, found.getOffset());
@@ -184,6 +190,8 @@ public abstract class AbstractUploadStoreContractTest {
     @Test
     public void findUploadInfoIsEmptyForUnknownId() {
         assertTrue(find(UUID.randomUUID().toString()).isEmpty());
+        // A client can put anything in the URL, whatever the store's own ids look like.
+        assertTrue(find("not-an-id-of-this-store").isEmpty());
     }
 
     @Test
@@ -282,8 +290,13 @@ public abstract class AbstractUploadStoreContractTest {
     public void abortWithoutStageIsANoOp() {
         String id = create(10);
         write(id, 0, "abc");
-        await(store().abortChunk(id, 3));
-        await(store().abortChunk(id, 3));
+        assertTrue(lock(id));
+        try {
+            await(store().abortChunk(id, 3));
+            await(store().abortChunk(id, 3));
+        } finally {
+            unlock(id);
+        }
         assertEquals(3, info(id).getOffset());
         assertContent(id, "abc");
     }
@@ -293,14 +306,19 @@ public abstract class AbstractUploadStoreContractTest {
         String id = create(10);
         write(id, 0, "abc");
 
-        OffsetMismatchException e = assertThrows(OffsetMismatchException.class,
-                () -> stage(id, 0, bytes("ZZ"), 2));
-        assertEquals(3, e.getExpectedOffset(), "the exception must carry the real offset");
-        assertEquals(3, info(id).getOffset());
-        assertContent(id, "abc");
+        assertTrue(lock(id));
+        try {
+            OffsetMismatchException e = assertThrows(OffsetMismatchException.class,
+                    () -> stage(id, 0, bytes("ZZ"), 2));
+            assertEquals(3, e.getExpectedOffset(), "the exception must carry the real offset");
+            assertEquals(3, info(id).getOffset());
+            assertContent(id, "abc");
 
-        assertThrows(OffsetMismatchException.class,
-                () -> stage(id, 7, bytes("ZZ"), 2), "an offset past the end is stale too");
+            assertThrows(OffsetMismatchException.class,
+                    () -> stage(id, 7, bytes("ZZ"), 2), "an offset past the end is stale too");
+        } finally {
+            unlock(id);
+        }
     }
 
     /**
@@ -335,14 +353,14 @@ public abstract class AbstractUploadStoreContractTest {
     }
 
     @Test
-    public void zeroLengthStageAndCommitLeaveOffsetAlone() {
+    public void zeroLengthStageIsAbortedAndLeavesOffsetAlone() {
         String id = create(10);
         write(id, 0, "abc");
         assertTrue(lock(id));
         try {
             long staged = await(store().stageChunk(id, 3, Multi.createFrom().empty(), 0));
             assertEquals(0, staged);
-            await(store().commitChunk(id, 3, 0));
+            await(store().abortChunk(id, 3));
         } finally {
             unlock(id);
         }
@@ -413,6 +431,36 @@ public abstract class AbstractUploadStoreContractTest {
                 () -> await(store().concatenate(UUID.randomUUID().toString(), List.of(a))));
     }
 
+    @Test
+    public void failedConcatenationCanBeRetried() {
+        String a = create(5);
+        write(a, 0, "hello");
+        String b = create(6);
+        write(b, 0, " world");
+        UploadInfo finalRecord = record(11);
+        finalRecord.setFinalConcat(true);
+        finalRecord.setPartialIds(List.of(a, b));
+        String finalId = createRecord(finalRecord);
+
+        assertTrue(lock(finalId));
+        assertTrue(lock(a));
+        assertTrue(lock(b));
+        try {
+            assertThrows(UploadNotFoundException.class,
+                    () -> await(store().concatenate(finalId, List.of(a, UUID.randomUUID().toString()))));
+            assertTrue(info(finalId).isFinalConcat(), "a failed join must leave the final upload pending");
+            assertEquals(0, info(finalId).getOffset());
+
+            await(store().concatenate(finalId, List.of(a, b)));
+        } finally {
+            unlock(b);
+            unlock(a);
+            unlock(finalId);
+        }
+        assertEquals(11, info(finalId).getOffset());
+        assertContent(finalId, "hello world");
+    }
+
     // ---- discard and locks ----
 
     @Test
@@ -457,7 +505,47 @@ public abstract class AbstractUploadStoreContractTest {
         unlock(id); // releasing an unheld lock is harmless
     }
 
+    @Test
+    public void onlyOneOfSeveralConcurrentRequestsGetsTheLock() {
+        String id = create(3);
+        List<Boolean> acquired = await(Multi.createFrom().range(0, 16)
+                .onItem().transformToUni(i -> Uni.createFrom().deferred(() -> store().acquireLock(id))
+                        .runSubscriptionOn(Infrastructure.getDefaultWorkerPool()))
+                .merge(16)
+                .collect().asList());
+        unlock(id);
+        assertEquals(1, acquired.stream().filter(Boolean::booleanValue).count());
+    }
+
     // ---- expiry ----
+
+    @Test
+    public void cleanupExpiredUploadsSkipsLockedUploads() {
+        UploadInfo expired = record(3);
+        expired.setExpiresAt(Instant.now().minus(1, ChronoUnit.HOURS));
+        String id = createRecord(expired);
+
+        assertTrue(lock(id));
+        try {
+            assertFalse(cleanupExpired().contains(id), "an upload that is being written to must survive");
+            assertTrue(find(id).isPresent());
+        } finally {
+            unlock(id);
+        }
+        assertTrue(cleanupExpired().contains(id), "and be removed once it is released");
+    }
+
+    /** {@code quarkus.http-tus.expiration=0} gives uploads no expiry at all. */
+    @Test
+    public void cleanupExpiredUploadsKeepsUploadsWithoutExpiry() {
+        UploadInfo record = record(3);
+        record.setExpiresAt(null);
+        String id = createRecord(record);
+
+        assertFalse(cleanupExpired().contains(id));
+        assertTrue(find(id).isPresent());
+        assertNull(info(id).getExpiresAt());
+    }
 
     @Test
     public void cleanupExpiredUploadsRemovesOnlyExpiredRecords() {

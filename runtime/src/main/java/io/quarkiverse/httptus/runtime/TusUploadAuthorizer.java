@@ -27,11 +27,6 @@ public class TusUploadAuthorizer {
      * strand them. Pure: the caller passes the record it already fetched, so this never goes
      * to the store.
      */
-    public boolean isDenied(UploadInfo info, SecurityContext securityContext) {
-        return isDenied(info, currentUserId(securityContext));
-    }
-
-    /** As {@link #isDenied(UploadInfo, SecurityContext)}, for callers that already resolved the user. */
     public boolean isDenied(UploadInfo info, String currentUserId) {
         if (!tusBuildTimeConfig.authEnabled() || info == null) {
             return false;
