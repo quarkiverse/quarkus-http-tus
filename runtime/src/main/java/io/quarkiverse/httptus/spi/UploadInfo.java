@@ -113,22 +113,6 @@ public class UploadInfo {
         this.lastActivity = lastActivity;
     }
 
-    /**
-     * Checks if all partial uploads for this final concat are complete.
-     */
-    public boolean areAllPartialsComplete(java.util.function.Function<String, UploadInfo> lookupFn) {
-        if (!isFinalConcat || partialIds == null) {
-            return true;
-        }
-        for (String partialId : partialIds) {
-            UploadInfo partial = lookupFn.apply(partialId);
-            if (partial == null || partial.getOffset() != partial.getEntityLength()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     public String toJson() {
         var builder = Json.createObjectBuilder()
                 .add("entityLength", entityLength)

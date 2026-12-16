@@ -68,7 +68,8 @@ public interface UploadStore {
      * job is to allocate an id, persist the record so that {@link #findUploadInfo} returns it,
      * and return the id.
      *
-     * @return the new upload's id — an opaque id, never a URL or path
+     * @return the new upload's id — an opaque id, never a URL or path. It is one segment of the upload's
+     *         URL: at most 255 letters, digits and {@code - _ . ~}, and neither {@code .} nor {@code ~} first
      * @throws UploadStoreException (as a failure) if the record or its storage could not be created
      */
     Uni<String> createUpload(UploadInfo info);

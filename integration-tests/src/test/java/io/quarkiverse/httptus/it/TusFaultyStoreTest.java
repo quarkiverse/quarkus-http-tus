@@ -32,6 +32,9 @@ class TusFaultyStoreTest extends TusUploadTestBase {
     }
 
     @Inject
+    TusTestObserver observer;
+
+    @Inject
     UploadStore uploadStore;
 
     private FaultyUploadStore store() {
@@ -203,5 +206,43 @@ class TusFaultyStoreTest extends TusUploadTestBase {
         String location = createUpload(100);
         uploadData(location, new byte[10], 0);
         assertFalse(store().appendRanOnEventLoop.get(), "appendBytes ran on a Vert.x event loop thread");
+    }
+
+    /** Quarkus REST cancels the response when the client goes away; a merge that began must still finish. */
+    @Test
+    void aMergeFinishesAfterTheClientHasGone() throws Exception {
+        String partial = createPartialUpload(3);
+        uploadData(partial, "abc".getBytes(), 0);
+        store().concatenateDelay = java.time.Duration.ofSeconds(2);
+
+        try (java.net.Socket socket = new java.net.Socket("localhost", io.restassured.RestAssured.port)) {
+            socket.getOutputStream().write(("POST /tus HTTP/1.1\r\nHost: localhost\r\nTus-Resumable: 1.0.0\r\n"
+                    + "Upload-Concat: final;" + partial + "\r\nContent-Length: 0\r\n\r\n").getBytes());
+            socket.getOutputStream().flush();
+            Thread.sleep(500);
+        }
+
+        String finalId = store().lastCreatedId;
+        long deadline = System.currentTimeMillis() + 8_000;
+        while (observer.concatEvents.stream().noneMatch(e -> e.finalUploadId().equals(finalId))
+                && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        assertTrue(observer.concatEvents.stream().anyMatch(e -> e.finalUploadId().equals(finalId)),
+                "the merge was cancelled with the request");
+        assertEquals(3, Stores.find(store(), finalId).orElseThrow().getOffset());
+    }
+
+    /** The SPI promises that ids are opaque, so one that is no UUID works on every endpoint. */
+    @Test
+    void idsNeedNotBeUuids() {
+        store().plainIds.set(true);
+        String partial = createPartialUpload(3);
+        assertTrue(partial.startsWith("/tus/upload_"), partial);
+        uploadData(partial, "abc".getBytes(), 0);
+        given().header("Tus-Resumable", "1.0.0").when().head(partial).then().statusCode(200);
+        String merged = given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(201).extract().header("Location");
+        given().header("Tus-Resumable", "1.0.0").when().delete(merged).then().statusCode(204);
     }
 }

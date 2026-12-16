@@ -22,7 +22,7 @@ public class TusHealthCheck implements HealthCheck {
     @Override
     public HealthCheckResponse call() {
         try {
-            uploadStore.findUploadInfo("health-check-probe").await().atMost(java.time.Duration.ofSeconds(5));
+            uploadStore.findUploadInfo("00000000-0000-0000-0000-000000000000").await().atMost(java.time.Duration.ofSeconds(5));
             return HealthCheckResponse.named("TUS Upload Store").up().build();
         } catch (Exception e) {
             // Logged, not returned: the message can name internal paths, and the endpoint is often public.

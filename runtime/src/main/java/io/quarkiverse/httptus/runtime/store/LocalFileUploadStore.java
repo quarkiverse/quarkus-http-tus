@@ -2,6 +2,7 @@ package io.quarkiverse.httptus.runtime.store;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,13 +11,16 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Reserve;
@@ -32,6 +36,7 @@ import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkiverse.httptus.spi.UploadStoreException;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
+import io.smallrye.mutiny.infrastructure.Infrastructure;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.file.FileSystemException;
 import io.vertx.core.file.OpenOptions;
@@ -52,6 +57,7 @@ public class LocalFileUploadStore implements UploadStore {
     private static final Logger LOG = Logger.getLogger(LocalFileUploadStore.class);
 
     private static final String META_SUFFIX = ".meta";
+    private static final String DIRECTORY_LOCK = ".lock";
     private static final String META_TMP_SUFFIX = ".meta.tmp";
 
     private final Map<String, UploadInfo> uploads = new ConcurrentHashMap<>();
@@ -60,6 +66,7 @@ public class LocalFileUploadStore implements UploadStore {
     private final AtomicBoolean initValidated = new AtomicBoolean(false);
 
     private Path uploadBaseDir;
+    private FileChannel directoryLock;
     /** Zero disables reclamation: a lock is then held until released. */
     private long lockTimeoutMs;
 
@@ -74,6 +81,8 @@ public class LocalFileUploadStore implements UploadStore {
      * still owes exactly one release, and a reclaimed lock has two holders who each owe one:
      * {@code owedReleases} counts them, and the lock only goes when the count reaches zero,
      * which stops the displaced holder's release from freeing the lock underneath the new one.
+     * A holder whose body has stalled may stay so until its connection times out, so its stage is
+     * ended as soon as the lock is taken over ({@code displaced}) and its request pays up then.
      * A holder that never releases leaves the entry idle, and {@link #cleanupStaleLocks} clears
      * it after the timeout as it would any other abandoned lock.
      */
@@ -85,6 +94,8 @@ public class LocalFileUploadStore implements UploadStore {
         final AtomicInteger stagesInFlight = new AtomicInteger();
         /** Store operations that hold this lock and cannot stall, so it is never stale while one runs. */
         final AtomicInteger pins = new AtomicInteger();
+        /** Completes when another holder takes the lock over, which ends this holder's stage. */
+        final CompletableFuture<Void> displaced = new CompletableFuture<>();
 
         Lock(long generation, long now, int owedReleases) {
             this.generation = generation;
@@ -136,9 +147,42 @@ public class LocalFileUploadStore implements UploadStore {
             }
         }
 
+        lockDirectory();
         initValidated.set(true);
 
         reloadPersistedUploads();
+    }
+
+    /**
+     * Records and locks live in memory, so two processes on one directory would cut off and
+     * overwrite each other's chunks without either noticing. The second one refuses to start.
+     */
+    private void lockDirectory() {
+        try {
+            directoryLock = FileChannel.open(uploadBaseDir.resolve(DIRECTORY_LOCK), StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE);
+            if (directoryLock.tryLock() == null) {
+                throw new IllegalStateException("The TUS uploads directory " + uploadBaseDir + " is in use by another"
+                        + " process. Set quarkus.http-tus.store.local.upload-dir to a directory of its own.");
+            }
+        } catch (OverlappingFileLockException e) {
+            // Two applications in one JVM, as in dev mode with continuous testing.
+            LOG.warnf("The TUS uploads directory %s is in use by another application in this JVM", uploadBaseDir);
+        } catch (IOException e) {
+            LOG.warnf("Cannot lock the TUS uploads directory %s (%s); make sure that no other process uses it",
+                    uploadBaseDir, e.getMessage());
+        }
+    }
+
+    @PreDestroy
+    void unlockDirectory() {
+        if (directoryLock != null) {
+            try {
+                directoryLock.close();
+            } catch (IOException e) {
+                LOG.debugf("Failed to unlock %s: %s", uploadBaseDir, e.getMessage());
+            }
+        }
     }
 
     private void persistMetadata(String id, UploadInfo info) {
@@ -179,49 +223,59 @@ public class LocalFileUploadStore implements UploadStore {
                     continue;
                 }
 
-                Path dataFile = safePath(id);
-                if (!Files.exists(dataFile)) {
-                    LOG.warnf("Orphaned metadata file (no data file): %s — removing", fileName);
-                    deleteMetadata(id);
+                // Staged bytes lie past the persisted offset until they are committed, so an upload
+                // that a request is writing to must not be reconciled underneath it.
+                if (!tryLock(id)) {
                     skipped++;
                     continue;
                 }
-
                 try {
-                    String json = Files.readString(metaFile);
-                    UploadInfo info = UploadInfo.fromJson(json);
-
-                    // Remove expired uploads
-                    if (info.getExpiresAt() != null && Instant.now().isAfter(info.getExpiresAt())) {
-                        Files.deleteIfExists(dataFile);
+                    Path dataFile = safePath(id);
+                    if (!Files.exists(dataFile)) {
+                        LOG.warnf("Orphaned metadata file (no data file): %s — removing", fileName);
                         deleteMetadata(id);
-                        expired++;
+                        skipped++;
                         continue;
                     }
 
-                    // Reconcile the data file with the persisted offset. Only committed offsets
-                    // are ever persisted, while staged bytes reach the file before they are
-                    // verified — so a file longer than the record holds an unverified tail from
-                    // a crash mid-write, and it is cut off. A shorter file has really lost data;
-                    // the record can only follow it.
-                    long fileSize = Files.size(dataFile);
-                    if (!info.isFinalConcat()) {
-                        if (fileSize > info.getOffset()) {
-                            LOG.warnf("Upload %s: data file (%d) is longer than persisted offset %d"
-                                    + " — truncating unverified tail", id, fileSize, info.getOffset());
-                            truncateToOffset(dataFile, info.getOffset());
-                        } else if (fileSize < info.getOffset()) {
-                            LOG.warnf("Upload %s: data file (%d) is shorter than persisted offset %d"
-                                    + " — trusting file size", id, fileSize, info.getOffset());
-                            info.setOffset(fileSize);
-                        }
-                    }
+                    try {
+                        String json = Files.readString(metaFile);
+                        UploadInfo info = UploadInfo.fromJson(json);
 
-                    uploads.put(id, info);
-                    loaded++;
-                } catch (Exception e) {
-                    LOG.warnf(e, "Corrupt metadata file %s — skipping", fileName);
-                    skipped++;
+                        // Remove expired uploads
+                        if (info.getExpiresAt() != null && Instant.now().isAfter(info.getExpiresAt())) {
+                            Files.deleteIfExists(dataFile);
+                            deleteMetadata(id);
+                            expired++;
+                            continue;
+                        }
+
+                        // Reconcile the data file with the persisted offset. Only committed offsets
+                        // are ever persisted, while staged bytes reach the file before they are
+                        // verified — so a file longer than the record holds an unverified tail from
+                        // a crash mid-write, and it is cut off. A shorter file has really lost data;
+                        // the record can only follow it.
+                        long fileSize = Files.size(dataFile);
+                        if (!info.isFinalConcat()) {
+                            if (fileSize > info.getOffset()) {
+                                LOG.warnf("Upload %s: data file (%d) is longer than persisted offset %d"
+                                        + " — truncating unverified tail", id, fileSize, info.getOffset());
+                                truncateToOffset(dataFile, info.getOffset());
+                            } else if (fileSize < info.getOffset()) {
+                                LOG.warnf("Upload %s: data file (%d) is shorter than persisted offset %d"
+                                        + " — trusting file size", id, fileSize, info.getOffset());
+                                info.setOffset(fileSize);
+                            }
+                        }
+
+                        uploads.put(id, info);
+                        loaded++;
+                    } catch (Exception e) {
+                        LOG.warnf(e, "Corrupt metadata file %s — skipping", fileName);
+                        skipped++;
+                    }
+                } finally {
+                    release(id);
                 }
             }
         } catch (IOException e) {
@@ -263,18 +317,13 @@ public class LocalFileUploadStore implements UploadStore {
         return blocking(() -> {
             String id = UUID.randomUUID().toString();
             Path file = safePath(id);
+            // The record first: a data file without one is an orphan, which cleanup may remove at any time.
+            persistMetadata(id, info);
             try {
-                if (!Files.exists(file)) {
-                    Files.createFile(file);
-                }
+                Files.createFile(file);
             } catch (IOException e) {
+                deleteMetadata(id);
                 throw new UploadStoreException("Failed to create upload file for " + id, e);
-            }
-            try {
-                persistMetadata(id, info);
-            } catch (UploadStoreException e) {
-                Files.deleteIfExists(file);
-                throw e;
             }
             uploads.put(id, info);
             return id;
@@ -338,7 +387,7 @@ public class LocalFileUploadStore implements UploadStore {
         // and a worker thread may have opened the file — so every write hops onto the file's
         // context first.
         io.vertx.mutiny.core.Context fileContext = vertx.getOrCreateContext();
-        return vertx.fileSystem()
+        Uni<Long> stage = vertx.fileSystem()
                 .open(file.toString(), openOptions)
                 .flatMap(asyncFile -> {
                     asyncFile.setWritePos(offset);
@@ -368,7 +417,13 @@ public class LocalFileUploadStore implements UploadStore {
                     if (owner != null) {
                         owner.stagesInFlight.decrementAndGet();
                     }
-                })
+                });
+        if (owner != null) {
+            Uni<Long> takenOver = Uni.createFrom().completionStage(() -> owner.displaced.copy())
+                    .chain(() -> Uni.createFrom().failure(displaced(id, owner)));
+            stage = Uni.combine().any().of(stage, takenOver);
+        }
+        return stage
                 .onFailure().call(e -> {
                     // Only our own file I/O is an error of ours; anything else came down the
                     // stream (a limit crossed, the client gone) and is the caller's business.
@@ -500,14 +555,6 @@ public class LocalFileUploadStore implements UploadStore {
             return Uni.createFrom().failure(new UploadNotFoundException(finalId));
         }
         Path finalFile = safePath(finalId);
-        List<Path> sources = new ArrayList<>();
-        for (String sourceId : sourceIds) {
-            Path source = safePath(sourceId);
-            if (!uploads.containsKey(sourceId) || !Files.exists(source)) {
-                return Uni.createFrom().failure(new UploadNotFoundException(sourceId));
-            }
-            sources.add(source);
-        }
 
         OpenOptions writeOptions = new OpenOptions().setWrite(true).setCreate(true).setTruncateExisting(true);
         OpenOptions readOptions = new OpenOptions().setRead(true).setWrite(false).setCreate(false);
@@ -521,13 +568,15 @@ public class LocalFileUploadStore implements UploadStore {
                     pin(finalId, pinned);
                     sourceIds.forEach(sourceId -> pin(sourceId, pinned));
                 })
-                .chain(() -> vertx.fileSystem().open(finalFile.toString(), writeOptions))
-                .flatMap(out -> Multi.createFrom().iterable(sources)
-                        .onItem().transformToUniAndConcatenate(source -> vertx.fileSystem().open(source.toString(), readOptions)
-                                .flatMap(in -> in.pipe().endOnComplete(false).endOnFailure(false).to(out)
-                                        .eventually(in::close)))
-                        .collect().last()
-                        .eventually(out::close))
+                .chain(() -> blocking(() -> existingFiles(sourceIds)))
+                .flatMap(sources -> vertx.fileSystem().open(finalFile.toString(), writeOptions)
+                        .flatMap(out -> Multi.createFrom().iterable(sources)
+                                .onItem()
+                                .transformToUniAndConcatenate(source -> vertx.fileSystem().open(source.toString(), readOptions)
+                                        .flatMap(in -> in.pipe().endOnComplete(false).endOnFailure(false).to(out)
+                                                .eventually(in::close)))
+                                .collect().last()
+                                .eventually(out::close)))
                 .flatMap(v -> vertx.executeBlocking(() -> {
                     long offset = finalInfo.getOffset();
                     List<String> partialIds = finalInfo.getPartialIds();
@@ -552,12 +601,24 @@ public class LocalFileUploadStore implements UploadStore {
                     LOG.errorf(e, "Failed to concatenate into %s — truncating partial merge", finalId);
                     return truncateStaged(finalId, 0).onFailure().recoverWithNull();
                 })
-                .onFailure().transform(e -> e instanceof UploadStoreException ? e
+                .onFailure().transform(e -> e instanceof UploadStoreException || e instanceof UploadNotFoundException ? e
                         : new UploadStoreException("Failed to concatenate into " + finalId, e))
                 .eventually(() -> pinned.forEach(lock -> {
                     lock.pins.decrementAndGet();
                     lock.lastActivity = System.currentTimeMillis();
                 }));
+    }
+
+    private List<Path> existingFiles(List<String> ids) {
+        List<Path> files = new ArrayList<>();
+        for (String id : ids) {
+            Path file = safePath(id);
+            if (!uploads.containsKey(id) || !Files.exists(file)) {
+                throw new UploadNotFoundException(id);
+            }
+            files.add(file);
+        }
+        return files;
     }
 
     private void pin(String id, List<Lock> pinned) {
@@ -579,13 +640,17 @@ public class LocalFileUploadStore implements UploadStore {
         return blocking(() -> discardLockedUpload(id));
     }
 
-    /** For the store's own maintenance: takes the lock, discards, releases; false if in use. */
-    private boolean discardIfUnlocked(String id) {
+    /**
+     * For the store's own maintenance: takes the lock, discards, releases; false if in use. The
+     * condition is checked again under the lock, since a client may have resumed the upload since.
+     */
+    private boolean discardIfUnlocked(String id, Predicate<UploadInfo> condition) {
         if (!tryLock(id)) {
             return false;
         }
         try {
-            return discardLockedUpload(id);
+            UploadInfo info = uploads.get(id);
+            return info != null && condition.test(info) && discardLockedUpload(id);
         } finally {
             release(id);
         }
@@ -621,6 +686,8 @@ public class LocalFileUploadStore implements UploadStore {
             // and must find out. It still owes its release, hence the carried-over count.
             Lock reclaimed = new Lock(lockGenerations.incrementAndGet(), now, existing.owedReleases.get() + 1);
             if (activeLocks.replace(id, existing, reclaimed)) {
+                // Off this thread: what follows is the displaced request's own failure handling.
+                existing.displaced.completeAsync(() -> null, Infrastructure.getDefaultWorkerPool());
                 LOG.warnf("Reclaimed stale lock for upload %s (idle for %d ms)", id, now - existing.lastActivity);
                 return true;
             }
@@ -679,22 +746,15 @@ public class LocalFileUploadStore implements UploadStore {
     }
 
     private List<String> cleanupExpiredUploadsNow() {
-        List<String> expiredIds = new ArrayList<>();
         Instant now = Instant.now();
-
-        for (Map.Entry<String, UploadInfo> entry : uploads.entrySet()) {
-            UploadInfo info = entry.getValue();
-            Instant expiresAt = info.getExpiresAt();
-            if (expiresAt != null && now.isAfter(expiresAt)) {
-                expiredIds.add(entry.getKey());
-            }
-        }
+        Predicate<UploadInfo> expired = info -> info.getExpiresAt() != null && now.isAfter(info.getExpiresAt());
+        List<String> expiredIds = idsOf(expired);
 
         // An upload being written is skipped rather than deleted underneath the write, and is
         // retried on the next run. Only what was actually removed is reported as cleaned.
         List<String> cleanedIds = new ArrayList<>();
         for (String id : expiredIds) {
-            if (discardIfUnlocked(id)) {
+            if (discardIfUnlocked(id, expired)) {
                 cleanedIds.add(id);
             } else {
                 LOG.infof("Skipped expired upload %s: in use, will retry next run", id);
@@ -709,7 +769,7 @@ public class LocalFileUploadStore implements UploadStore {
     }
 
     /**
-     * Removes incomplete uploads that have had no activity for the given number of hours.
+     * Removes incomplete uploads that have had no activity for the given time.
      */
     @Override
     public Uni<List<String>> cleanupStaleUploads(Duration inactivity) {
@@ -722,25 +782,14 @@ public class LocalFileUploadStore implements UploadStore {
         }
 
         Instant cutoff = Instant.now().minus(inactivity);
-        List<String> staleIds = new ArrayList<>();
-
-        for (Map.Entry<String, UploadInfo> entry : uploads.entrySet()) {
-            UploadInfo info = entry.getValue();
-            // Only clean up incomplete uploads
-            if (info.getOffset() >= info.getEntityLength() && info.getEntityLength() >= 0) {
-                continue;
-            }
-            Instant lastActivity = info.getLastActivity();
-            if (lastActivity != null && lastActivity.isBefore(cutoff)) {
-                staleIds.add(entry.getKey());
-            }
-        }
+        Predicate<UploadInfo> stale = info -> isStale(info, cutoff);
+        List<String> staleIds = idsOf(stale);
 
         List<String> cleanedIds = new ArrayList<>();
         for (String id : staleIds) {
             LOG.infof("Cleaning up stale upload %s (no activity since %s)", id,
                     uploads.get(id) != null ? uploads.get(id).getLastActivity() : "unknown");
-            if (discardIfUnlocked(id)) {
+            if (discardIfUnlocked(id, stale)) {
                 cleanedIds.add(id);
             } else {
                 LOG.infof("Skipped stale upload %s: in use, will retry next run", id);
@@ -752,6 +801,23 @@ public class LocalFileUploadStore implements UploadStore {
         }
 
         return cleanedIds;
+    }
+
+    private boolean isStale(UploadInfo info, Instant cutoff) {
+        // Only incomplete uploads
+        if (info.getOffset() >= info.getEntityLength() && info.getEntityLength() >= 0 && !info.isFinalConcat()) {
+            return false;
+        }
+        // A pending final has no activity of its own: it waits for as long as its partials exist.
+        if (info.isFinalConcat() && info.getPartialIds() != null
+                && info.getPartialIds().stream().allMatch(uploads::containsKey)) {
+            return false;
+        }
+        return info.getLastActivity() != null && info.getLastActivity().isBefore(cutoff);
+    }
+
+    private List<String> idsOf(Predicate<UploadInfo> condition) {
+        return uploads.entrySet().stream().filter(e -> condition.test(e.getValue())).map(Map.Entry::getKey).toList();
     }
 
     /**

@@ -1,5 +1,6 @@
 package io.quarkiverse.httptus.runtime.sse;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -97,7 +98,7 @@ public class TusSseStreams implements TusSseService {
         }
 
         try {
-            String progressJson = String.format(
+            String progressJson = String.format(Locale.ROOT,
                     "{\"percentage\": %d, \"uploadedBytes\": %d, \"totalBytes\": %d}",
                     progress.getPercentage(), progress.uploadedBytes, progress.totalBytes);
             sink.send(sse.newEventBuilder()
@@ -176,13 +177,30 @@ public class TusSseStreams implements TusSseService {
             unregisterUpload(uploadId);
             return;
         }
-        long timer = vertx.setTimer(config.sseHoldOpenTimeout().toMillis(), id -> {
+        long timer = vertx.setTimer(Math.max(1, config.sseHoldOpenTimeout().toMillis()), id -> {
             LOG.debugf("Hold-open backstop closing SSE stream for upload %s", uploadId);
             finish(uploadId);
         });
         Long displaced = backstopTimers.put(uploadId, timer);
         if (displaced != null) {
             vertx.cancelTimer(displaced);
+        }
+    }
+
+    /** Tells the stream that the upload is complete, with no further event to come from the upload itself. */
+    void sendComplete(String uploadId, long totalSize) {
+        sendUploadEvent(uploadId, "complete", String.format(Locale.ROOT,
+                "{\"bytesUploaded\": %d, \"totalBytes\": %d}", totalSize, totalSize));
+    }
+
+    /**
+     * A client subscribed after completion. The stream ends here unless a consumer still works on
+     * the upload and holds it open.
+     */
+    void uploadAlreadyComplete(String uploadId, long totalSize) {
+        sendComplete(uploadId, totalSize);
+        if (!heldOpen.contains(uploadId)) {
+            unregisterUpload(uploadId);
         }
     }
 

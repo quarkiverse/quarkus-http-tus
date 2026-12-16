@@ -63,7 +63,7 @@ public class TusProgressResource {
         // The stream reveals an upload's size and live byte counts, and registering a sink
         // displaces any existing subscriber — so an unknown or unowned ID must not get this
         // far. 404 rather than 403 keeps a denial indistinguishable from a missing upload.
-        if (!TusUtils.isValidUuid(uploadID)) {
+        if (!TusUtils.isValidUploadId(uploadID)) {
             throw new NotFoundException();
         }
         String currentUserId = authorizer.currentUserId(securityContext);
@@ -77,14 +77,23 @@ public class TusProgressResource {
                     if (info == null || authorizer.isDenied(info, currentUserId)) {
                         throw new NotFoundException();
                     }
-                    openStream(uploadID, eventSink);
+                    openStream(uploadID, info, eventSink);
                 })
                 .replaceWithVoid();
     }
 
-    private void openStream(String uploadID, SseEventSink eventSink) {
+    private void openStream(String uploadID, UploadInfo info, SseEventSink eventSink) {
         LOG.infof("Registering SSE sink for uploadID=%s", uploadID);
         sseService.register(uploadID, eventSink);
+
+        // Nothing would be sent for it any more, so say where it stands and end the stream.
+        if (!info.isFinalConcat() && info.getOffset() == info.getEntityLength()) {
+            UploadProgress done = new UploadProgress(info.getEntityLength());
+            done.uploadedBytes = info.getOffset();
+            sseService.sendProgress(uploadID, done);
+            sseService.unregister(uploadID);
+            return;
+        }
 
         UploadProgress current = uploadProgressService.getProgress(uploadID);
         if (current != null) {

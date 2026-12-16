@@ -20,6 +20,13 @@ public final class TusUtils {
         return UUID_PATTERN.matcher(id).matches();
     }
 
+    private static final Pattern UPLOAD_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-][A-Za-z0-9._~-]{0,254}$");
+
+    /** Whether {@code id} has the form that {@code UploadStore.createUpload} may return: one URL path segment. */
+    public static boolean isValidUploadId(String id) {
+        return id != null && UPLOAD_ID_PATTERN.matcher(id).matches();
+    }
+
     /**
      * Whether a request path falls under the TUS endpoints. Compares against
      * where the resources are actually mounted.
@@ -51,7 +58,7 @@ public final class TusUtils {
     public static String[] extractPartialUploadIds(String[] fullParts) {
         return Arrays.stream(fullParts)
                 .map(TusUtils::getLastBitFromUrl)
-                .filter(TusUtils::isValidUuid)
+                .filter(TusUtils::isValidUploadId)
                 .toArray(String[]::new);
     }
 

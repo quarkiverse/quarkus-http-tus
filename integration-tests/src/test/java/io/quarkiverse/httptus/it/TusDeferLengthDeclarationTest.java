@@ -80,13 +80,13 @@ class TusDeferLengthDeclarationTest {
      * later PATCH answered 423.
      */
     @Test
-    void observerFailureOnTheDeclaringPatchReleasesTheLock() {
+    void observerFailureOnTheDeclaringPatchDoesNotFailItOrKeepTheLock() {
         String location = createDeferred();
         String id = extractId(location);
         uploadData(location, new byte[10], 0);
 
         observer.failCompletionFor.add(id);
-        declare(location, 10, 10).statusCode(500);
+        declare(location, 10, 10).statusCode(204);
         observer.failCompletionFor.remove(id);
 
         // Not 423: the lock went with the failed request.
@@ -140,5 +140,44 @@ class TusDeferLengthDeclarationTest {
                 .then()
                 .statusCode(200)
                 .header("Upload-Length", "10");
+    }
+
+    /** The spec: a PATCH with a wrong offset must not modify the upload, its length included. */
+    @Test
+    void aPatchAtTheWrongOffsetDoesNotDeclareTheLength() {
+        String location = createDeferred();
+        uploadData(location, new byte[10], 0);
+
+        declare(location, 0, 10).statusCode(409);
+
+        assertLengthStillDeferred(location);
+        assertTrue(observer.completedEvents.stream().noneMatch(e -> e.uploadId().equals(extractId(location))),
+                "a refused request completed the upload");
+    }
+
+    @Test
+    void aBodyLargerThanTheLengthItDeclaresDoesNotDeclareIt() {
+        String location = createDeferred();
+
+        given()
+                .header("Tus-Resumable", "1.0.0")
+                .header("Upload-Offset", "0")
+                .header("Upload-Length", "5")
+                .contentType("application/offset+octet-stream")
+                .body(new byte[10])
+                .when().patch(location)
+                .then()
+                .statusCode(409);
+
+        assertLengthStillDeferred(location);
+    }
+
+    private static void assertLengthStillDeferred(String location) {
+        given()
+                .header("Tus-Resumable", "1.0.0")
+                .when().head(location)
+                .then()
+                .statusCode(200)
+                .header("Upload-Defer-Length", "1");
     }
 }

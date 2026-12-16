@@ -8,6 +8,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -114,7 +115,7 @@ public class TusUploadResource {
                     .build());
         }
 
-        if (!TusUtils.isValidUuid(uploadID)) {
+        if (!TusUtils.isValidUploadId(uploadID)) {
             return Uni.createFrom().item(tus(BAD_REQUEST).entity("Invalid upload ID format").build());
         }
 
@@ -134,7 +135,7 @@ public class TusUploadResource {
             }
 
             // Auto-finalize an unfinished concatenation once every partial is complete.
-            return concatenator.finalizeIfReady(uploadID, info)
+            return detached(concatenator.finalizeIfReady(uploadID, info))
                     .onFailure().recoverWithItem(e -> {
                         LOG.errorf(e, "Failed to finalize concatenation %s during HEAD", uploadID);
                         return false;
@@ -189,6 +190,7 @@ public class TusUploadResource {
             @HeaderParam("Upload-Concat") String uploadConcat,
             @HeaderParam("Upload-Metadata") String uploadMetadata,
             @HeaderParam("Upload-Defer-Length") Integer uploadDeferLength,
+            @HeaderParam("Upload-Checksum") String uploadChecksum,
             @HeaderParam("Content-Length") Long contentLength,
             @Context SecurityContext securityContext,
             @Context RoutingContext routingContext) {
@@ -196,7 +198,7 @@ public class TusUploadResource {
         Uni<Response> result;
         try {
             result = doPost(tusResumable, uploadLength, uploadConcat, uploadMetadata, uploadDeferLength,
-                    contentLength, securityContext, routingContext, stream);
+                    uploadChecksum, contentLength, securityContext, routingContext, stream);
         } catch (RuntimeException e) {
             result = Uni.createFrom().failure(e);
         }
@@ -209,7 +211,7 @@ public class TusUploadResource {
     }
 
     private Uni<Response> doPost(String tusResumable, Long uploadLength, String uploadConcat,
-            String uploadMetadata, Integer uploadDeferLength, Long contentLength,
+            String uploadMetadata, Integer uploadDeferLength, String uploadChecksum, Long contentLength,
             SecurityContext securityContext, RoutingContext routingContext,
             AtomicReference<ChunkStream> stream) {
         if (tusResumable == null || !tusResumable.equals(TUS_VERSION)) {
@@ -242,13 +244,19 @@ public class TusUploadResource {
             return Uni.createFrom().item(tus(REQUEST_ENTITY_TOO_LARGE).build());
         }
 
+        BodyChecksum checksum = bodyChecksum(uploadChecksum);
+        if (checksum.error() != null) {
+            return Uni.createFrom().item(tus(BAD_REQUEST).entity(checksum.error()).build());
+        }
+
         UploadInfo info = UploadRecords.newUpload(uploadSize, uploadMetadata, isPartial, isDeferredLength,
                 currentUserId, tusRuntimeConfig.expiration());
         final long size = uploadSize;
         final boolean deferred = isDeferredLength;
         final boolean partial = isPartial;
 
-        return uploadStore.createUpload(info)
+        // Detached: a client that goes away while its upload is being created must not leave half of it.
+        return detached(uploadStore.createUpload(info)
                 .onFailure().recoverWithUni(e -> {
                     LOG.error("Store failed to create upload", e);
                     return Uni.createFrom().nullItem();
@@ -256,7 +264,7 @@ public class TusUploadResource {
                 .chain(uploadId -> uploadId == null
                         ? Uni.createFrom().item(tus(INTERNAL_SERVER_ERROR).build())
                         : afterCreate(uploadId, info, size, deferred, partial, uploadMetadata,
-                                contentLength, routingContext, stream));
+                                checksum, contentLength, routingContext, stream)));
     }
 
     /**
@@ -265,19 +273,20 @@ public class TusUploadResource {
      * inside the chain, so an observer has run before the client sees the Location.
      */
     private Uni<Response> afterCreate(String uploadId, UploadInfo info, long uploadSize, boolean isDeferredLength,
-            boolean isPartial, String uploadMetadata, Long contentLength,
+            boolean isPartial, String uploadMetadata, BodyChecksum checksum, Long contentLength,
             RoutingContext routingContext, AtomicReference<ChunkStream> stream) {
         return Uni.createFrom().voidItem()
                 .emitOn(Infrastructure.getDefaultWorkerPool())
                 .chain(() -> announceAndWrite(uploadId, info, uploadSize, isDeferredLength, isPartial,
-                        uploadMetadata, contentLength, routingContext, stream));
+                        uploadMetadata, checksum, contentLength, routingContext, stream));
     }
 
     private Uni<Response> announceAndWrite(String uploadId, UploadInfo info, long uploadSize,
             boolean isDeferredLength, boolean isPartial, String uploadMetadata,
-            Long contentLength, RoutingContext routingContext,
+            BodyChecksum checksum, Long contentLength, RoutingContext routingContext,
             AtomicReference<ChunkStream> stream) {
-        events.uploadCreated(uploadId, uploadSize, isDeferredLength, isPartial, uploadMetadata);
+        events.uploadCreated(uploadId, uploadSize, isDeferredLength, isPartial, uploadMetadata,
+                info.getUploaderId());
 
         // A zero-length upload is complete the moment it exists; there will never be a chunk
         // to make the transition.
@@ -289,16 +298,16 @@ public class TusUploadResource {
         String expires = expiresHeader(info);
 
         // Without a Content-Length, HTTP/1.1 announces a body with Transfer-Encoding: chunked;
-        // HTTP/2 has no such header — a streamed body is just DATA frames — so there the
+        // HTTP/2 and HTTP/3 have no such header — a streamed body is just DATA frames — so there the
         // creation-with-upload content type is what tells a body from a plain creation.
         String contentType = routingContext.request().getHeader("Content-Type");
         boolean hasBody = contentLength != null ? contentLength > 0
                 : "chunked".equalsIgnoreCase(routingContext.request().getHeader("Transfer-Encoding"))
-                        || (routingContext.request().version() == io.vertx.core.http.HttpVersion.HTTP_2
+                        || (TusUtils.isMultiplexed(routingContext.request().version())
                                 && contentType != null && contentType.startsWith(OFFSET_OCTET_STREAM));
 
-        if (!hasBody || isDeferredLength) {
-            return Uni.createFrom().item(createdResponse(location, expires, isDeferredLength, 0));
+        if (!hasBody) {
+            return Uni.createFrom().item(createdResponse(location, expires, isDeferredLength, null));
         }
 
         // Creation-with-upload: the body is the first chunk.
@@ -311,7 +320,7 @@ public class TusUploadResource {
             return discard(uploadId).replaceWith(() -> tus(REQUEST_ENTITY_TOO_LARGE)
                     .entity("Chunk size exceeds maximum allowed size").build());
         }
-        if (contentLength != null && contentLength > uploadSize) {
+        if (!isDeferredLength && contentLength != null && contentLength > uploadSize) {
             return discard(uploadId).replaceWith(() -> tus(REQUEST_ENTITY_TOO_LARGE)
                     .entity("Body exceeds declared Upload-Length").build());
         }
@@ -320,8 +329,9 @@ public class TusUploadResource {
             if (!locked) {
                 return Uni.createFrom().item(tus(423).entity("Upload is currently being processed").build());
             }
-            return detached(writer.write(uploadId, info, 0, routingContext, null, null, contentLength, stream)
-                    .onItem().transform(newOffset -> createdResponse(location, expires, false, newOffset))
+            return writer.write(uploadId, info, 0, routingContext, checksum.expected(), checksum.digest(), contentLength,
+                    stream)
+                    .onItem().transform(newOffset -> createdResponse(location, expires, isDeferredLength, newOffset))
                     .onFailure(ChunkLimitExceededException.class)
                     .recoverWithItem(e -> tus(REQUEST_ENTITY_TOO_LARGE).entity(e.getMessage()).build())
                     .plug(u -> recoverWriteFailures(u, uploadId))
@@ -330,11 +340,11 @@ public class TusUploadResource {
                     // than resume: leaving the upload behind only makes work for the cleanup jobs.
                     .call(response -> response.getStatus() == CREATED.getStatusCode()
                             ? Uni.createFrom().voidItem()
-                            : discard(uploadId).replaceWithVoid()));
+                            : discard(uploadId).replaceWithVoid());
         });
     }
 
-    private Response createdResponse(String location, String expires, boolean deferred, long offset) {
+    private Response createdResponse(String location, String expires, boolean deferred, Long offset) {
         Response.ResponseBuilder builder = tus(CREATED).header("Location", location);
         if (expires != null) {
             builder.header("Upload-Expires", expires);
@@ -342,7 +352,8 @@ public class TusUploadResource {
         if (deferred) {
             builder.header("Upload-Defer-Length", "1");
         }
-        if (offset > 0) {
+        // Required when the request had a body, even if none of it was accepted.
+        if (offset != null) {
             builder.header("Upload-Offset", String.valueOf(offset));
         }
         return builder.build();
@@ -428,7 +439,7 @@ public class TusUploadResource {
                     UploadInfo finalInfo = UploadRecords.newFinalConcat(totalLength, uploadMetadata, currentUserId,
                             List.of(ids), uploadConcatHeader, tusRuntimeConfig.expiration());
                     final boolean ready = allPartialsComplete;
-                    return uploadStore.createUpload(finalInfo)
+                    return detached(uploadStore.createUpload(finalInfo)
                             .onFailure().recoverWithUni(e -> {
                                 LOG.error("Store failed to create final upload", e);
                                 return Uni.createFrom().nullItem();
@@ -437,7 +448,8 @@ public class TusUploadResource {
                                 if (finalId == null) {
                                     return Uni.createFrom().item(tus(INTERNAL_SERVER_ERROR).build());
                                 }
-                                Response created = tus(CREATED).header("Location", collectionUrl + finalId).build();
+                                Response created = createdResponse(collectionUrl + finalId, expiresHeader(finalInfo), false,
+                                        null);
                                 if (!ready) {
                                     return Uni.createFrom().item(created);
                                 }
@@ -448,7 +460,7 @@ public class TusUploadResource {
                                             return discard(finalId).replaceWith(() -> tus(INTERNAL_SERVER_ERROR)
                                                     .entity("Failed to merge partial uploads").build());
                                         });
-                            });
+                            }));
                 });
     }
 
@@ -499,7 +511,7 @@ public class TusUploadResource {
                     .build());
         }
 
-        if (!TusUtils.isValidUuid(uploadID)) {
+        if (!TusUtils.isValidUploadId(uploadID)) {
             return Uni.createFrom().item(tus(BAD_REQUEST).entity("Invalid upload ID format").build());
         }
 
@@ -533,32 +545,16 @@ public class TusUploadResource {
                         .entity("Chunk size exceeds maximum allowed size").build());
             }
 
-            // Parsed before the lock is taken so that a rejection cannot leak it. A blank header
-            // is treated as absent; a present-but-unparseable one is a client error rather than
-            // something to silently skip, since the client believes its data is being verified.
+            // Parsed before the lock is taken so that a rejection cannot leak it.
             // checksum-trailer would read Upload-Checksum from the request trailers here, but
             // HttpServerRequest cannot expose them until eclipse-vertx/vert.x#5253 ships. See the
             // checksum-trailer branch, which builds against a patched vertx-core.
-            ChecksumInfo checksumInfo = null;
-            MessageDigest digest = null;
-            if (uploadChecksum != null && !uploadChecksum.isBlank()) {
-                Optional<ChecksumInfo> parsed = TusUtils.parseChecksumHeader(uploadChecksum);
-                if (parsed.isEmpty()) {
-                    return Uni.createFrom().item(tus(BAD_REQUEST).entity("Malformed Upload-Checksum header").build());
-                }
-                checksumInfo = parsed.get();
-                Optional<MessageDigest> digestOpt = isSupportedChecksumAlgorithm(checksumInfo.algorithm())
-                        ? ChunkStream.digestFor(checksumInfo.algorithm())
-                        : Optional.empty();
-                if (digestOpt.isEmpty()) {
-                    return Uni.createFrom().item(tus(BAD_REQUEST).entity("Unsupported checksum algorithm").build());
-                }
-                digest = digestOpt.get();
+            BodyChecksum checksum = bodyChecksum(uploadChecksum);
+            if (checksum.error() != null) {
+                return Uni.createFrom().item(tus(BAD_REQUEST).entity(checksum.error()).build());
             }
 
-            final ChecksumInfo expectedChecksum = checksumInfo;
-            final MessageDigest bodyDigest = digest;
-            return uploadStore.acquireLock(uploadID).chain(locked -> {
+            return detached(uploadStore.acquireLock(uploadID).chain(locked -> {
                 if (!locked) {
                     return Uni.createFrom().item(tus(423).entity("Upload is currently being processed").build());
                 }
@@ -569,10 +565,10 @@ public class TusUploadResource {
                 // and a cancelled pipeline would skip the release. Validating the offset outside
                 // the lock allowed two requests to both pass validation and then write in turn,
                 // the second silently overwriting the first.
-                return detached(patchUnderLockValidated(uploadID, offset, contentLength, uploadLength,
-                        expectedChecksum, bodyDigest, routingContext, stream)
-                        .eventually(() -> uploadStore.releaseLock(uploadID)));
-            });
+                return patchUnderLockValidated(uploadID, offset, contentLength, uploadLength,
+                        checksum.expected(), checksum.digest(), routingContext, stream)
+                        .eventually(() -> uploadStore.releaseLock(uploadID));
+            }));
         });
     }
 
@@ -591,79 +587,82 @@ public class TusUploadResource {
             }
             UploadInfo info = lockedInfoOpt.get();
 
-            boolean lengthStillDeferred = info.isDeferredLength() && info.getEntityLength() < 0;
-            Uni<Boolean> stillDeferred;
-            if (uploadLength != null && lengthStillDeferred) {
+            // Nothing is changed before every check has passed: the spec wants a refused PATCH
+            // to leave the upload as it was, its deferred length included.
+            if (uploadOffset != info.getOffset()) {
+                return Uni.createFrom().item(tus(CONFLICT)
+                        .header("Upload-Offset", String.valueOf(info.getOffset()))
+                        .entity("Upload offset mismatch").build());
+            }
+
+            // Per the creation-defer-length extension, Upload-Length may be announced on ANY
+            // PATCH, not necessarily the first one carrying data -- a client streaming a
+            // source of unknown length has to send chunks while the length is still
+            // deferred, and only learns (and declares) it once its source runs dry. So a
+            // PATCH that leaves the length still deferred is not itself an error.
+            boolean deferred = info.isDeferredLength() && info.getEntityLength() < 0;
+            boolean declaresLength = deferred && uploadLength != null;
+            if (declaresLength) {
                 if (uploadLength < 0 || uploadLength > tusRuntimeConfig.maxSize().asLongValue()) {
                     return Uni.createFrom().item(tus(BAD_REQUEST).entity("Failed to set upload length").build());
                 }
-                // Bytes already stored past the declared length contradict it; the record is
-                // left untouched so the length stays deferred and a correct one can follow.
+                // Bytes already stored past the declared length contradict it.
                 if (uploadLength < info.getOffset()) {
                     return Uni.createFrom().item(tus(BAD_REQUEST)
                             .entity("Upload-Length is below the upload's current offset").build());
                 }
-                info.setEntityLength(uploadLength);
-                info.setDeferredLength(false);
-                info.setLastActivity(Instant.now());
-                // Observers are application code and must not run on the event loop the store
-                // may have answered on.
-                stillDeferred = uploadStore.updateUploadInfo(uploadID, info)
-                        .emitOn(Infrastructure.getDefaultWorkerPool())
-                        .invoke(() -> {
-                            events.lengthKnown(uploadID, uploadLength, info.getOffset());
-                            LOG.infof("Set deferred length for upload %s to %d", uploadID, uploadLength);
-                            // The declaring PATCH itself may carry no data (data-first,
-                            // declare-last): all the bytes already landed while the length was
-                            // still deferred, so the offset already equals the length being
-                            // declared here and nothing downstream will ever see the write that
-                            // "reaches" it. Fire completion now instead. Covers uploadLength==0
-                            // too, since offset is then also 0.
-                            if (info.getOffset() == uploadLength) {
-                                events.uploadCompleted(uploadID, info);
-                            }
-                        })
-                        .replaceWith(false);
-            } else {
-                stillDeferred = Uni.createFrom().item(lengthStillDeferred);
             }
 
-            return stillDeferred.chain(deferred -> {
-                // Per the creation-defer-length extension, Upload-Length may be announced on ANY
-                // PATCH, not necessarily the first one carrying data -- a client streaming a
-                // source of unknown length has to send chunks while the length is still
-                // deferred, and only learns (and declares) it once its source runs dry. So a
-                // PATCH that leaves the length still deferred is not itself an error; the chunk
-                // boundary check just below is skipped instead (it needs the entity length, and
-                // there isn't one yet).
+            long entityLength = declaresLength ? uploadLength : info.getEntityLength();
+            if (entityLength >= 0 && contentLength != null
+                    && !fitsWithin(contentLength, uploadOffset, entityLength)) {
+                return Uni.createFrom().item(
+                        tus(CONFLICT).entity("Chunk exceeds declared upload size").build());
+            }
 
-                if (uploadOffset != info.getOffset()) {
-                    return Uni.createFrom().item(tus(CONFLICT)
-                            .header("Upload-Offset", String.valueOf(info.getOffset()))
-                            .entity("Upload offset mismatch").build());
-                }
+            // While the length stays deferred there is no entity length to check against -- so
+            // nothing else stops a client from PATCHing data forever without ever declaring it.
+            // Enforce the server-wide cap directly against the running offset instead, the same
+            // limit and same 413 the declared-length paths already use.
+            if (entityLength < 0 && contentLength != null
+                    && !fitsWithin(contentLength, uploadOffset, tusRuntimeConfig.maxSize().asLongValue())) {
+                return Uni.createFrom().item(
+                        tus(REQUEST_ENTITY_TOO_LARGE).entity("Upload exceeds maximum allowed size").build());
+            }
 
-                if (!deferred && contentLength != null
-                        && !fitsWithin(contentLength, uploadOffset, info.getEntityLength())) {
-                    return Uni.createFrom().item(
-                            tus(CONFLICT).entity("Chunk exceeds declared upload size").build());
-                }
-
-                // While the length stays deferred, fitsWithin() above is skipped (there is no
-                // entity length yet to check against) -- so nothing else stops a client from
-                // PATCHing data forever without ever declaring it. Enforce the server-wide cap
-                // directly against the running offset instead, the same limit and same 413 the
-                // declared-length paths already use.
-                if (deferred && contentLength != null
-                        && !fitsWithin(contentLength, uploadOffset, tusRuntimeConfig.maxSize().asLongValue())) {
-                    return Uni.createFrom().item(
-                            tus(REQUEST_ENTITY_TOO_LARGE).entity("Upload exceeds maximum allowed size").build());
-                }
-
-                return patchUnderLock(uploadID, info, uploadOffset, routingContext,
-                        checksumInfo, digest, contentLength, stream);
-            });
+            Uni<UploadInfo> current = declaresLength ? declareLength(uploadID, info, uploadLength)
+                    : Uni.createFrom().item(info);
+            return current.chain(record -> patchUnderLock(uploadID, record, uploadOffset, routingContext,
+                    checksumInfo, digest, contentLength, stream));
         });
+    }
+
+    /**
+     * Stores the length of an upload whose length was deferred, and resolves to the new record. The
+     * change is made on a copy, so that a store which fails to persist it keeps the old one.
+     */
+    private Uni<UploadInfo> declareLength(String uploadID, UploadInfo info, long uploadLength) {
+        UploadInfo declared = UploadInfo.fromJson(info.toJson());
+        declared.setEntityLength(uploadLength);
+        declared.setDeferredLength(false);
+        declared.setLastActivity(Instant.now());
+        return uploadStore.updateUploadInfo(uploadID, declared)
+                // Observers are application code and must not run on the event loop the store
+                // may have answered on.
+                .emitOn(Infrastructure.getDefaultWorkerPool())
+                .invoke(() -> {
+                    events.lengthKnown(uploadID, uploadLength, declared.getOffset());
+                    LOG.infof("Set deferred length for upload %s to %d", uploadID, uploadLength);
+                    // The declaring PATCH itself may carry no data (data-first, declare-last):
+                    // all the bytes already landed while the length was still deferred, so the
+                    // offset already equals the length being declared here and nothing downstream
+                    // will ever see the write that "reaches" it. Fire completion now instead.
+                    // Covers uploadLength==0 too, since offset is then also 0.
+                    if (declared.getOffset() == uploadLength) {
+                        events.uploadCompleted(uploadID, declared);
+                    }
+                })
+                .replaceWith(declared);
     }
 
     /**
@@ -791,7 +790,7 @@ public class TusUploadResource {
                     .build());
         }
 
-        if (!TusUtils.isValidUuid(uploadID)) {
+        if (!TusUtils.isValidUploadId(uploadID)) {
             return Uni.createFrom().item(tus(BAD_REQUEST).entity("Invalid upload ID format").build());
         }
 
@@ -801,8 +800,7 @@ public class TusUploadResource {
                 return Uni.createFrom().item(tus(NOT_FOUND).build());
             }
             // A write holding the lock means the client should retry.
-            return discard(uploadID)
-                    .emitOn(Infrastructure.getDefaultWorkerPool())
+            return detached(discard(uploadID, true))
                     .map(outcome -> {
                         if (outcome == Discard.LOCKED) {
                             return tus(423).entity("Upload is currently being processed").build();
@@ -811,7 +809,6 @@ public class TusUploadResource {
                             return tus(NOT_FOUND).build();
                         }
                         LOG.infof("UploadID %s deleted", uploadID);
-                        events.uploadTerminated(uploadID);
                         return tus(NO_CONTENT).build();
                     });
         });
@@ -830,13 +827,24 @@ public class TusUploadResource {
      * underneath an in-flight write, and with the framework's own progress bookkeeping cleared.
      */
     private Uni<Discard> discard(String uploadId) {
+        return discard(uploadId, false);
+    }
+
+    /** @param terminated whether the client asked for it, which is announced before the streams close */
+    private Uni<Discard> discard(String uploadId, boolean terminated) {
         return uploadStore.acquireLock(uploadId).chain(locked -> {
             if (!locked) {
                 return Uni.createFrom().item(Discard.LOCKED);
             }
             return uploadStore.discardUpload(uploadId)
                     .eventually(() -> uploadStore.releaseLock(uploadId))
-                    .invoke(() -> events.uploadDiscarded(uploadId))
+                    .emitOn(Infrastructure.getDefaultWorkerPool())
+                    .invoke(removed -> {
+                        if (removed && terminated) {
+                            events.uploadTerminated(uploadId);
+                        }
+                        events.uploadDiscarded(uploadId);
+                    })
                     .map(removed -> removed ? Discard.REMOVED : Discard.ABSENT);
         });
     }
@@ -853,11 +861,15 @@ public class TusUploadResource {
         return info.getExpiresAt() != null && Instant.now().isAfter(info.getExpiresAt());
     }
 
+    /** The preferred HTTP date format (RFC 9110, 5.6.7). The JDK's RFC 1123 formatter prints one-digit days as such. */
+    private static final DateTimeFormatter HTTP_DATE = DateTimeFormatter
+            .ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.ENGLISH).withZone(ZoneOffset.UTC);
+
     private static String expiresHeader(UploadInfo info) {
         if (info.getExpiresAt() == null) {
             return null;
         }
-        return DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.UTC).format(info.getExpiresAt());
+        return HTTP_DATE.format(info.getExpiresAt());
     }
 
     private String getCurrentUserId(SecurityContext securityContext) {
@@ -866,6 +878,31 @@ public class TusUploadResource {
 
     private boolean isOwnershipDenied(UploadInfo info, String currentUserId) {
         return authorizer.isDenied(info, currentUserId);
+    }
+
+    /** What a request says about the checksum of its body; {@code error} is set if that is not usable. */
+    private record BodyChecksum(ChecksumInfo expected, MessageDigest digest, String error) {
+    }
+
+    /**
+     * A blank header is treated as absent. One that is present but unusable is a client error, not
+     * something to skip: the client believes that its data is being verified.
+     */
+    private BodyChecksum bodyChecksum(String header) {
+        if (header == null || header.isBlank()) {
+            return new BodyChecksum(null, null, null);
+        }
+        Optional<ChecksumInfo> parsed = TusUtils.parseChecksumHeader(header);
+        if (parsed.isEmpty()) {
+            return new BodyChecksum(null, null, "Malformed Upload-Checksum header");
+        }
+        Optional<MessageDigest> digest = isSupportedChecksumAlgorithm(parsed.get().algorithm())
+                ? ChunkStream.digestFor(parsed.get().algorithm())
+                : Optional.empty();
+        if (digest.isEmpty()) {
+            return new BodyChecksum(null, null, "Unsupported checksum algorithm");
+        }
+        return new BodyChecksum(parsed.get(), digest.get(), null);
     }
 
     private boolean isSupportedChecksumAlgorithm(String algorithm) {

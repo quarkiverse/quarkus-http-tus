@@ -7,6 +7,8 @@ import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
+import org.jboss.logging.Logger;
+
 import io.quarkiverse.httptus.event.TusChunkReceivedEvent;
 import io.quarkiverse.httptus.event.TusConcatenationCompletedEvent;
 import io.quarkiverse.httptus.event.TusUploadCompletedEvent;
@@ -23,9 +25,13 @@ import io.quarkiverse.httptus.spi.UploadInfo;
  * whichever code path happened to reach the milestone.
  * <p>
  * Observers are application code, so callers arrange to be off the event loop before calling in.
+ * They run after the fact: by then the bytes are stored or gone, so an observer that throws is
+ * logged and changes neither the response nor what is announced next.
  */
 @ApplicationScoped
 public class UploadEvents {
+
+    private static final Logger LOG = Logger.getLogger(UploadEvents.class);
 
     @Inject
     UploadProgressService uploadProgressService;
@@ -48,12 +54,22 @@ public class UploadEvents {
     @Inject
     Event<TusConcatenationCompletedEvent> concatenationCompletedEvent;
 
+    private static <T> void fire(Event<T> event, String uploadId, T payload) {
+        try {
+            event.fire(payload);
+        } catch (Exception e) {
+            LOG.errorf(e, "An observer of %s failed for upload %s", payload.getClass().getSimpleName(), uploadId);
+        }
+    }
+
     /** An upload record now exists. A deferred length has nothing to track progress against yet. */
-    public void uploadCreated(String uploadId, long size, boolean deferredLength, boolean partial, String metadata) {
+    public void uploadCreated(String uploadId, long size, boolean deferredLength, boolean partial, String metadata,
+            String uploaderId) {
         if (!deferredLength) {
             uploadProgressService.startUpload(uploadId, size);
         }
-        uploadCreatedEvent.fire(new TusUploadCreatedEvent(uploadId, size, deferredLength, partial, metadata));
+        fire(uploadCreatedEvent, uploadId,
+                new TusUploadCreatedEvent(uploadId, size, deferredLength, partial, metadata, uploaderId));
     }
 
     /**
@@ -73,7 +89,7 @@ public class UploadEvents {
         if (chunkSize > 0) {
             uploadProgressService.updateProgress(uploadId, chunkSize);
         }
-        chunkReceivedEvent.fire(new TusChunkReceivedEvent(uploadId, chunkSize, newOffset, entityLength));
+        fire(chunkReceivedEvent, uploadId, new TusChunkReceivedEvent(uploadId, chunkSize, newOffset, entityLength));
         sendProgress(uploadId, newOffset, entityLength);
     }
 
@@ -84,13 +100,10 @@ public class UploadEvents {
      */
     public void uploadCompleted(String uploadId, UploadInfo info) {
         uploadProgressService.finishUpload(uploadId);
-        try {
-            uploadCompletedEvent.fire(new TusUploadCompletedEvent(
-                    uploadId, info.getEntityLength(), info.getMetadata(), info.getUploaderId()));
-        } finally {
-            if (sseServiceInstance.isResolvable()) {
-                sseServiceInstance.get().unregister(uploadId);
-            }
+        fire(uploadCompletedEvent, uploadId, new TusUploadCompletedEvent(
+                uploadId, info.getEntityLength(), info.isPartial(), info.getMetadata(), info.getUploaderId()));
+        if (sseServiceInstance.isResolvable()) {
+            sseServiceInstance.get().unregister(uploadId);
         }
     }
 
@@ -98,12 +111,12 @@ public class UploadEvents {
         if (sseServiceInstance.isResolvable()) {
             sseServiceInstance.get().unregister(uploadId);
         }
-        uploadTerminatedEvent.fire(new TusUploadTerminatedEvent(uploadId));
+        fire(uploadTerminatedEvent, uploadId, new TusUploadTerminatedEvent(uploadId));
     }
 
     public void concatenationCompleted(String finalId, List<String> partialIds, UploadInfo info) {
-        concatenationCompletedEvent.fire(new TusConcatenationCompletedEvent(
-                finalId, partialIds.toArray(new String[0]), info.getEntityLength(),
+        fire(concatenationCompletedEvent, finalId, new TusConcatenationCompletedEvent(
+                finalId, List.copyOf(partialIds), info.getEntityLength(),
                 info.getMetadata(), info.getUploaderId()));
     }
 

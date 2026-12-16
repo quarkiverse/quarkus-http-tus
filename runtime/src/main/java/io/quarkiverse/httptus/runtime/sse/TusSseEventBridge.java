@@ -1,10 +1,14 @@
 package io.quarkiverse.httptus.runtime.sse;
 
+import java.util.Locale;
+
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 
 import io.quarkiverse.httptus.event.TusChunkReceivedEvent;
+import io.quarkiverse.httptus.event.TusConcatenationCompletedEvent;
 import io.quarkiverse.httptus.event.TusUploadCompletedEvent;
 import io.quarkiverse.httptus.event.TusUploadTerminatedEvent;
 
@@ -23,11 +27,14 @@ import io.quarkiverse.httptus.event.TusUploadTerminatedEvent;
 @ApplicationScoped
 public class TusSseEventBridge {
 
+    /** Before the application's observers: one that throws ends the notification of those after it. */
+    private static final int FIRST = 1;
+
     @Inject
     TusSseStreams sseService;
 
-    void onChunk(@Observes TusChunkReceivedEvent event) {
-        sseService.sendUploadEvent(event.uploadId(), "progress", String.format(
+    void onChunk(@Observes @Priority(FIRST) TusChunkReceivedEvent event) {
+        sseService.sendUploadEvent(event.uploadId(), "progress", String.format(Locale.ROOT,
                 "{\"bytesUploaded\": %d, \"totalBytes\": %d, \"chunkSize\": %d}",
                 event.newOffset(), event.totalSize(), event.chunkSize()));
     }
@@ -36,14 +43,17 @@ public class TusSseEventBridge {
     // the stream has already reached 100%; a zero-length upload completes with no chunk at all.
     // Completion normally also ends the stream, but a consumer that holds it open keeps sending
     // its own events past this point and closes it with TusSseService.finish.
-    void onCompleted(@Observes TusUploadCompletedEvent event) {
-        sseService.sendUploadEvent(event.uploadId(), "complete", String.format(
-                "{\"bytesUploaded\": %d, \"totalBytes\": %d}",
-                event.totalSize(), event.totalSize()));
+    void onCompleted(@Observes @Priority(FIRST) TusUploadCompletedEvent event) {
+        sseService.sendComplete(event.uploadId(), event.totalSize());
         sseService.onUploadCompleted(event.uploadId());
     }
 
-    void onTerminated(@Observes TusUploadTerminatedEvent event) {
+    void onConcatenated(@Observes @Priority(FIRST) TusConcatenationCompletedEvent event) {
+        sseService.sendComplete(event.finalUploadId(), event.totalSize());
+        sseService.onUploadCompleted(event.finalUploadId());
+    }
+
+    void onTerminated(@Observes @Priority(FIRST) TusUploadTerminatedEvent event) {
         sseService.sendUploadEvent(event.uploadId(), "terminated", "{}");
         sseService.unregisterUpload(event.uploadId());
     }
