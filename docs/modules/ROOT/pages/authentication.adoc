@@ -11,7 +11,7 @@ The extension includes an optional authentication filter that protects TUS endpo
 quarkus.http-tus.auth-enabled=true
 ----
 
-This is a build-time property. Note that the `TusAuthFilter` class is auto-discovered by Jandex regardless of this setting. When `auth-enabled` is `false`, the filter checks the config at runtime and short-circuits (passes all requests through).
+This is a build-time property. When it is `false`, the filter is not part of the application, and uploads have no owner checks either (see <<upload-ownership>>).
 
 == How It Works
 
@@ -58,33 +58,39 @@ mp.jwt.verify.publickey.location=publicKey.pem
 mp.jwt.verify.issuer=https://your-issuer.example.com
 ----
 
+[#upload-ownership]
 == Upload Ownership
 
 When authentication is enabled, the extension automatically records the authenticated user ID (from `SecurityContext.getUserPrincipal().getName()`) on each upload. This value is:
 
-* Available in `TusUploadCompletedEvent.uploaderId()` and `TusConcatenationCompletedEvent.uploaderId()`
+* Compared with the caller on every HEAD, PATCH, DELETE and SSE request: the upload of someone else is answered with `404`, as if it did not exist
+* Available in `TusUploadCreatedEvent.uploaderId()`, `TusUploadCompletedEvent.uploaderId()` and `TusConcatenationCompletedEvent.uploaderId()`
 * Used by the concatenation endpoint to verify that all partial uploads belong to the same user
-* Accessible via `UploadStore.getUploaderId(uploadId)`
+* Part of the upload's record: `UploadStore.findUploadInfo(uploadId)` returns it as `UploadInfo.getUploaderId()`
 
 == Custom Authentication
 
-If the built-in filter doesn't meet your needs (e.g., you need role-based access, per-upload authorization, or API key authentication), you can:
+The built-in filter only asks whether there is a user. For another way to identify the caller, such as API keys, let Quarkus Security do it: implement an `HttpAuthenticationMechanism`, and keep `quarkus.http-tus.auth-enabled=true`. The caller is then the principal of the request, and the owner checks work. For role-based access, use an https://quarkus.io/guides/security-authorize-web-endpoints-reference[HTTP permission] on `/tus` and `/tus/*`.
 
-1. Keep `quarkus.http-tus.auth-enabled=false`
-2. Implement your own `ContainerRequestFilter` targeting the TUS path:
+WARNING: With `quarkus.http-tus.auth-enabled=false` and a filter of your own, every caller that your filter accepts can read, continue and delete the uploads of every other caller. Use this only if all callers trust each other.
+
+Such a filter applies to the whole application, so limit it to the TUS path:
 
 [source,java]
 ----
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.ext.Provider;
-import jakarta.ws.rs.NameBinding;
+import jakarta.ws.rs.core.Response;
 
 @Provider
 public class CustomTusAuthFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext ctx) {
+        if (!ctx.getUriInfo().getPath().startsWith("/tus")) {
+            return;
+        }
         String apiKey = ctx.getHeaderString("X-API-Key");
         if (apiKey == null || !isValidKey(apiKey)) {
             ctx.abortWith(Response.status(401).build());
