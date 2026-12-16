@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.quarkiverse.httptus</groupId>
+    <artifactId>quarkus-http-tus-parent</artifactId>
+    <version>999-SNAPSHOT</version>
+  </parent>
+  <artifactId>quarkus-http-tus-tck</artifactId>
+  <name>Quarkus HTTP TUS - TCK</name>
+  <description>Contract test for UploadStore implementations of the Quarkus HTTP TUS extension</description>
+
+  <!-- The UploadStore contract test, published so that third-party stores can extend it from their
+       own test module. Deliberately a plain jar and not a test-jar of runtime: Quarkus's test class
+       loader only sees regular dependencies, and a test-jar of runtime ends up on the parent loader,
+       where its view of UploadStore is a different class from the application's. -->
+
+  <dependencies>
+    <dependency>
+      <groupId>io.quarkiverse.httptus</groupId>
+      <artifactId>quarkus-http-tus</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.smallrye.reactive</groupId>
+      <artifactId>mutiny</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.vertx</groupId>
+      <artifactId>vertx-core</artifactId>
+    </dependency>
+  </dependencies>
+
+</project>

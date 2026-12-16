@@ -1,0 +1,122 @@
+# Quarkus HTTP TUS
+
+<!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+[![All Contributors](https://img.shields.io/badge/all_contributors-1-orange.svg?style=flat-square)](#contributors-)
+<!-- ALL-CONTRIBUTORS-BADGE:END -->
+
+[![Version](https://img.shields.io/maven-central/v/io.quarkiverse.httptus/quarkus-http-tus-parent?logo=apache-maven&style=flat-square)](https://central.sonatype.com/artifact/io.quarkiverse.httptus/quarkus-http-tus-parent)
+[![Build](https://github.com/quarkiverse/quarkus-http-tus/actions/workflows/build.yml/badge.svg)](https://github.com/quarkiverse/quarkus-http-tus/actions/workflows/build.yml)
+
+Quarkus extensions for the [TUS resumable upload protocol](https://tus.io/protocols/resumable-upload) (v1.0.0): a server and a client.
+
+## Features
+
+- Full TUS v1.0.0 protocol implementation (creation, termination, checksum, expiration, concatenation, creation-with-upload, creation-defer-length)
+- Pluggable storage backends via SPI (`UploadStore` interface)
+- CDI lifecycle events for upload created, chunk received, upload completed, upload terminated, and concatenation completed
+- Optional SSE (Server-Sent Events) for real-time upload progress
+- Optional authentication filter
+- Checksum validation (SHA-1, MD5, SHA-256)
+- Automatic expiration of uploads, complete or not, and removal of stale incomplete ones
+
+## Compatibility
+
+The extensions need Quarkus 4.0 or later and Java 21 or later.
+
+## Getting started
+
+Add the server extension, replacing `LATEST_VERSION` with the version shown in the badge above:
+
+```xml
+<dependency>
+    <groupId>io.quarkiverse.httptus</groupId>
+    <artifactId>quarkus-http-tus</artifactId>
+    <version>LATEST_VERSION</version>
+</dependency>
+```
+
+Two more artifacts use the same group:
+
+- `quarkus-http-tus-client` uploads *to* a TUS server. It is independent of the server extension. See [TUS Client](https://docs.quarkiverse.io/quarkus-http-tus/dev/client.html).
+- `quarkus-http-tus-tck` is a contract test for authors of a custom storage backend. See [Custom Storage Backends](https://docs.quarkiverse.io/quarkus-http-tus/dev/storage-spi.html).
+
+### Minimal Configuration
+
+The extension works out of the box with sensible defaults. Add to `application.properties` to customize:
+
+```properties
+# Max upload size (default: 100 GB)
+quarkus.http-tus.max-size=1073741824
+
+# Upload storage directory (default: ${java.io.tmpdir}/quarkus-http-tus-uploads)
+quarkus.http-tus.store.local.upload-dir=/var/uploads
+
+# Hours after creation at which an upload expires, complete or not (default: 24)
+quarkus.http-tus.expiration-hours=48
+```
+
+### TUS Endpoints
+
+The extension registers the following endpoints at the configured path (default `/tus`):
+
+| Method | Path | Description |
+|---|---|---|
+| `OPTIONS` | `/tus` | TUS capability discovery (protocol version, extensions, max size, checksum algorithms) |
+| `POST` | `/tus` | Create a new upload (supports creation-with-upload and concatenation) |
+| `HEAD` | `/tus/{id}` | Query upload status (offset, length, expiration) |
+| `PATCH` | `/tus/{id}` | Upload a chunk of data (resumable) |
+| `DELETE` | `/tus/{id}` | Terminate and delete an upload |
+
+### Quick Example: Observing Upload Events
+
+```java
+import io.quarkus.logging.Log;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import io.quarkiverse.httptus.runtime.event.*;
+
+@ApplicationScoped
+public class UploadEventHandler {
+
+    void onCreated(@Observes TusUploadCreatedEvent event) {
+        Log.infof("Upload started: %s (%d bytes)", event.uploadId(), event.totalSize());
+    }
+
+    void onCompleted(@Observes TusUploadCompletedEvent event) {
+        Log.infof("Upload finished: %s", event.uploadId());
+        // Process the completed file...
+    }
+}
+```
+
+Read the full [documentation](https://docs.quarkiverse.io/quarkus-http-tus/dev/index.html).
+
+## Building
+
+```shell
+mvn clean install
+```
+
+The build formats the sources. The S3 store tests run only when `TUS_S3_ENDPOINT` points at an S3 server.
+
+## Contributors ✨
+
+Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/docs/en/emoji-key)):
+
+<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- prettier-ignore-start -->
+<!-- markdownlint-disable -->
+<table>
+  <tbody>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/jnbdz"><img src="https://avatars.githubusercontent.com/u/237008?v=4?s=100" width="100px;" alt="Jean-Nicolas Boulay Desjardins"/><br /><sub><b>Jean-Nicolas Boulay Desjardins</b></sub></a><br /><a href="https://github.com/quarkiverse/quarkus-http-tus/commits?author=jnbdz" title="Code">💻</a> <a href="#maintenance-jnbdz" title="Maintenance">🚧</a> <a href="https://github.com/quarkiverse/quarkus-http-tus/commits?author=jnbdz" title="Documentation">📖</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- markdownlint-restore -->
+<!-- prettier-ignore-end -->
+
+<!-- ALL-CONTRIBUTORS-LIST:END -->
+
+This project follows the [all-contributors](https://github.com/all-contributors/all-contributors) specification. Contributions of any kind welcome!

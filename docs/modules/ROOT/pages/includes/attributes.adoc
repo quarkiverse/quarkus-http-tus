@@ -1,0 +1,4 @@
+:project-version: 0
+:quarkus-version: 4.0.2
+
+:examples-dir: ./../examples/

@@ -1,0 +1,391 @@
+[.configuration-legend]
+icon:lock[title=Fixed at build time] Configuration property fixed at build time - All other configuration properties are overridable at runtime
+[.configuration-reference.searchable, cols="80,.^10,.^10"]
+|===
+
+h|[.header-title]##Configuration property##
+h|Type
+h|Default
+
+a|icon:lock[title=Fixed at build time] [[quarkus-http-tus_quarkus-http-tus-sse-enabled]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-sse-enabled[`+++quarkus.http-tus.sse-enabled+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.sse-enabled+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Whether SSE (Server-Sent Events) endpoints and beans are registered.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_SSE_ENABLED+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_SSE_ENABLED+++`
+endif::add-copy-button-to-env-var[]
+--
+|boolean
+|`+++true+++`
+
+a|icon:lock[title=Fixed at build time] [[quarkus-http-tus_quarkus-http-tus-auth-enabled]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-auth-enabled[`+++quarkus.http-tus.auth-enabled+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.auth-enabled+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Whether the authentication filter is registered.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_AUTH_ENABLED+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_AUTH_ENABLED+++`
+endif::add-copy-button-to-env-var[]
+--
+|boolean
+|`+++false+++`
+
+a|icon:lock[title=Fixed at build time] [[quarkus-http-tus_quarkus-http-tus-rate-limit-enabled]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-rate-limit-enabled[`+++quarkus.http-tus.rate-limit-enabled+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.rate-limit-enabled+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Whether the rate limit filter is registered.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_RATE_LIMIT_ENABLED+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_RATE_LIMIT_ENABLED+++`
+endif::add-copy-button-to-env-var[]
+--
+|boolean
+|`+++false+++`
+
+a|icon:lock[title=Fixed at build time] [[quarkus-http-tus_quarkus-http-tus-method-override-enabled]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-method-override-enabled[`+++quarkus.http-tus.method-override-enabled+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.method-override-enabled+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Whether the `X-HTTP-Method-Override` filter is registered. Required by the TUS core protocol, so enabled by default; disable it if a proxy in front of the application enforces rules based on the HTTP method.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_METHOD_OVERRIDE_ENABLED+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_METHOD_OVERRIDE_ENABLED+++`
+endif::add-copy-button-to-env-var[]
+--
+|boolean
+|`+++true+++`
+
+a|icon:lock[title=Fixed at build time] [[quarkus-http-tus_quarkus-http-tus-path]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-path[`+++quarkus.http-tus.path+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.path+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+URL path for TUS endpoints.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_PATH+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_PATH+++`
+endif::add-copy-button-to-env-var[]
+--
+|string
+|`+++/tus+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-version]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-version[`+++quarkus.http-tus.version+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.version+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+TUS protocol version.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_VERSION+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_VERSION+++`
+endif::add-copy-button-to-env-var[]
+--
+|string
+|`+++1.0.0+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-max-size]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-max-size[`+++quarkus.http-tus.max-size+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.max-size+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Maximum upload size in bytes.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_MAX_SIZE+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_MAX_SIZE+++`
+endif::add-copy-button-to-env-var[]
+--
+|long
+|`+++107374182400+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-extensions]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-extensions[`+++quarkus.http-tus.extensions+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.extensions+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Active TUS protocol extensions (comma-separated).
+
+`checksum-trailer` is absent: reading HTTP request trailers needs eclipse-vertx/vert.x++#++5253, which Vert.x does not yet ship. Announcing it would invite clients to rely on verification that never happens.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_EXTENSIONS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_EXTENSIONS+++`
+endif::add-copy-button-to-env-var[]
+--
+|string
+|`+++creation,termination,checksum,expiration,concatenation,concatenation-unfinished,creation-with-upload,creation-defer-length+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-expiration-hours]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-expiration-hours[`+++quarkus.http-tus.expiration-hours+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.expiration-hours+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Hours after creation at which an upload expires and is removed, complete or not — the application is expected to have moved a finished upload on by then. Set to 0 to disable expiry (no deadline is recorded).
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_EXPIRATION_HOURS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_EXPIRATION_HOURS+++`
+endif::add-copy-button-to-env-var[]
+--
+|long
+|`+++24+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-checksum-algorithms]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-checksum-algorithms[`+++quarkus.http-tus.checksum-algorithms+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.checksum-algorithms+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Supported checksum algorithms (comma-separated).
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CHECKSUM_ALGORITHMS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CHECKSUM_ALGORITHMS+++`
+endif::add-copy-button-to-env-var[]
+--
+|string
+|`+++sha1,md5,sha256+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-rate-limit-requests-per-minute]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-rate-limit-requests-per-minute[`+++quarkus.http-tus.rate-limit-requests-per-minute+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.rate-limit-requests-per-minute+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Maximum requests per minute per client for rate limiting.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_RATE_LIMIT_REQUESTS_PER_MINUTE+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_RATE_LIMIT_REQUESTS_PER_MINUTE+++`
+endif::add-copy-button-to-env-var[]
+--
+|int
+|`+++60+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-rate-limit-burst-size]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-rate-limit-burst-size[`+++quarkus.http-tus.rate-limit-burst-size+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.rate-limit-burst-size+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Maximum burst size for rate limiting (initial token count).
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_RATE_LIMIT_BURST_SIZE+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_RATE_LIMIT_BURST_SIZE+++`
+endif::add-copy-button-to-env-var[]
+--
+|int
+|`+++10+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-store-local-upload-dir]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-store-local-upload-dir[`+++quarkus.http-tus.store.local.upload-dir+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.store.local.upload-dir+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Directory for upload storage.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_STORE_LOCAL_UPLOAD_DIR+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_STORE_LOCAL_UPLOAD_DIR+++`
+endif::add-copy-button-to-env-var[]
+--
+|string
+|`+++${java.io.tmpdir}/quarkus-http-tus-uploads+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-max-chunk-size]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-max-chunk-size[`+++quarkus.http-tus.max-chunk-size+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.max-chunk-size+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Maximum chunk size per PATCH request in bytes.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_MAX_CHUNK_SIZE+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_MAX_CHUNK_SIZE+++`
+endif::add-copy-button-to-env-var[]
+--
+|long
+|`+++10485760+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-stale-upload-hours]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-stale-upload-hours[`+++quarkus.http-tus.stale-upload-hours+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.stale-upload-hours+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Hours of inactivity before an incomplete upload is considered stale and eligible for cleanup. Set to 0 to disable stale upload cleanup.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_STALE_UPLOAD_HOURS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_STALE_UPLOAD_HOURS+++`
+endif::add-copy-button-to-env-var[]
+--
+|long
+|`+++6+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-lock-timeout-seconds]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-lock-timeout-seconds[`+++quarkus.http-tus.lock-timeout-seconds+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.lock-timeout-seconds+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Seconds after which an upload lock that has seen no activity is considered abandoned and may be reclaimed. A lock is refreshed as long as bytes are flowing, so this only bounds a holder that died or stalled — set it above the longest pause a healthy client may make mid-chunk. Set to 0 to disable reclamation: a lock is then held until released. Applies to the bundled local file store.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_LOCK_TIMEOUT_SECONDS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_LOCK_TIMEOUT_SECONDS+++`
+endif::add-copy-button-to-env-var[]
+--
+|long
+|`+++30+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-sse-hold-open-timeout-seconds]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-sse-hold-open-timeout-seconds[`+++quarkus.http-tus.sse-hold-open-timeout-seconds+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.sse-hold-open-timeout-seconds+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Seconds a held-open SSE events stream may outlive its upload's completion before the framework closes it anyway. The backstop for a consumer that called `TusSseService.holdOpen` but whose `finish` never comes — without it an abandoned pipeline would leak the sink forever. Counted from the completion event.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_SSE_HOLD_OPEN_TIMEOUT_SECONDS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_SSE_HOLD_OPEN_TIMEOUT_SECONDS+++`
+endif::add-copy-button-to-env-var[]
+--
+|long
+|`+++300+++`
+
+a| [[quarkus-http-tus_quarkus-http-tus-max-concat-parts]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-max-concat-parts[`+++quarkus.http-tus.max-concat-parts+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.max-concat-parts+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Maximum number of partial uploads a single `Upload-Concat: final` request may reference. Bounds how much copying one request can schedule; without it the only ceiling is the HTTP header size limit, which is not a deliberate bound.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_MAX_CONCAT_PARTS+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_MAX_CONCAT_PARTS+++`
+endif::add-copy-button-to-env-var[]
+--
+|int
+|`+++1000+++`
+
+|===
+

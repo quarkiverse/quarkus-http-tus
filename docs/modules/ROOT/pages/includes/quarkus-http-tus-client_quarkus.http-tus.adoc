@@ -1,0 +1,219 @@
+[.configuration-legend]
+icon:lock[title=Fixed at build time] Configuration property fixed at build time - All other configuration properties are overridable at runtime
+[.configuration-reference.searchable, cols="80,.^10,.^10"]
+|===
+
+h|[.header-title]##Configuration property##
+h|Type
+h|Default
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-url]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-url[`+++quarkus.http-tus.client.url+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.url+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Base URL of the TUS server (optional).
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_URL+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_URL+++`
+endif::add-copy-button-to-env-var[]
+--
+|string
+|
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-chunk-size]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-chunk-size[`+++quarkus.http-tus.client.chunk-size+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.chunk-size+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Chunk size for uploads in bytes.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_CHUNK_SIZE+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_CHUNK_SIZE+++`
+endif::add-copy-button-to-env-var[]
+--
+|long
+|`+++10485760+++`
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-checksum-algorithm]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-checksum-algorithm[`+++quarkus.http-tus.client.checksum-algorithm+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.checksum-algorithm+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Checksum algorithm to use (optional).
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_CHECKSUM_ALGORITHM+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_CHECKSUM_ALGORITHM+++`
+endif::add-copy-button-to-env-var[]
+--
+|string
+|
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-max-retries]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-max-retries[`+++quarkus.http-tus.client.max-retries+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.max-retries+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Maximum number of retries for failed requests.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_MAX_RETRIES+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_MAX_RETRIES+++`
+endif::add-copy-button-to-env-var[]
+--
+|int
+|`+++3+++`
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-retry-backoff]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-retry-backoff[`+++quarkus.http-tus.client.retry-backoff+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.retry-backoff+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Initial backoff duration for retries.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_RETRY_BACKOFF+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_RETRY_BACKOFF+++`
+endif::add-copy-button-to-env-var[]
+--
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus-client_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|`+++1S+++`
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-retry-backoff-max]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-retry-backoff-max[`+++quarkus.http-tus.client.retry-backoff-max+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.retry-backoff-max+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Maximum backoff duration for retries.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_RETRY_BACKOFF_MAX+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_RETRY_BACKOFF_MAX+++`
+endif::add-copy-button-to-env-var[]
+--
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus-client_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|`+++30S+++`
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-parallelism]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-parallelism[`+++quarkus.http-tus.client.parallelism+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.parallelism+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Number of parallel upload streams.
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_PARALLELISM+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_PARALLELISM+++`
+endif::add-copy-button-to-env-var[]
+--
+|int
+|`+++1+++`
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-connect-timeout]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-connect-timeout[`+++quarkus.http-tus.client.connect-timeout+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.connect-timeout+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Connection timeout (optional).
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_CONNECT_TIMEOUT+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_CONNECT_TIMEOUT+++`
+endif::add-copy-button-to-env-var[]
+--
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus-client_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|
+
+a| [[quarkus-http-tus-client_quarkus-http-tus-client-request-timeout]] [.property-path]##link:#quarkus-http-tus-client_quarkus-http-tus-client-request-timeout[`+++quarkus.http-tus.client.request-timeout+++`]##
+ifdef::add-copy-button-to-config-props[]
+config_property_copy_button:+++quarkus.http-tus.client.request-timeout+++[]
+endif::add-copy-button-to-config-props[]
+
+
+[.description]
+--
+Request timeout (optional).
+
+
+ifdef::add-copy-button-to-env-var[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_CLIENT_REQUEST_TIMEOUT+++[]
+endif::add-copy-button-to-env-var[]
+ifndef::add-copy-button-to-env-var[]
+Environment variable: `+++QUARKUS_HTTP_TUS_CLIENT_REQUEST_TIMEOUT+++`
+endif::add-copy-button-to-env-var[]
+--
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus-client_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|
+
+|===
+
+ifndef::no-duration-note[]
+[NOTE]
+[id=duration-note-anchor-quarkus-http-tus-client_quarkus-http-tus]
+.About the Duration format
+====
+To write duration values, use the standard `java.time.Duration` format.
+See the link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html#parse(java.lang.CharSequence)[Duration#parse() Java API documentation] for more information.
+
+You can also use a simplified format, starting with a number:
+
+* If the value is only a number, it represents time in seconds.
+* If the value is a number followed by `ms`, it represents time in milliseconds.
+
+In other cases, the simplified format is translated to the `java.time.Duration` format for parsing:
+
+* If the value is a number followed by `h`, `m`, or `s`, it is prefixed with `PT`.
+* If the value is a number followed by `d`, it is prefixed with `P`.
+====
+endif::no-duration-note[]

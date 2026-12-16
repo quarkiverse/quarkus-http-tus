@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.quarkiverse</groupId>
+    <artifactId>quarkiverse-parent</artifactId>
+    <version>26</version>
+  </parent>
+  <groupId>io.quarkiverse.httptus</groupId>
+  <artifactId>quarkus-http-tus-parent</artifactId>
+  <version>999-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <name>Quarkus HTTP TUS - Parent</name>
+  <description>Quarkus extensions for the TUS resumable upload protocol</description>
+  <url>https://github.com/quarkiverse/quarkus-http-tus</url>
+
+  <developers>
+    <developer>
+      <id>jnbdz</id>
+      <name>Jean-Nicolas Boulay Desjardins</name>
+      <url>https://github.com/jnbdz</url>
+    </developer>
+  </developers>
+
+  <scm>
+    <connection>scm:git:git@github.com:quarkiverse/quarkus-http-tus.git</connection>
+    <developerConnection>scm:git:git@github.com:quarkiverse/quarkus-http-tus.git</developerConnection>
+    <url>https://github.com/quarkiverse/quarkus-http-tus</url>
+    <tag>HEAD</tag>
+  </scm>
+
+  <modules>
+    <module>runtime</module>
+    <module>deployment</module>
+    <module>client-runtime</module>
+    <module>client-deployment</module>
+    <module>tck</module>
+  </modules>
+
+  <properties>
+    <quarkus.version>4.0.2</quarkus.version>
+    <aws-sdk.version>2.60.4</aws-sdk.version>
+    <jacoco.version>0.8.16</jacoco.version>
+    <!-- TusStreamingMemoryTest depends on a heap below 800m. -->
+    <test.argLine>-Xmx512m -Djava.util.logging.manager=org.jboss.logmanager.LogManager</test.argLine>
+    <!-- empty default so @{argLine} resolves where JaCoCo does not set it -->
+    <argLine />
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>io.quarkus</groupId>
+        <artifactId>quarkus-bom</artifactId>
+        <version>${quarkus.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>software.amazon.awssdk</groupId>
+        <artifactId>bom</artifactId>
+        <version>${aws-sdk.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>prepare-agent</id>
+            <goals>
+              <goal>prepare-agent</goal>
+            </goals>
+          </execution>
+          <execution>
+            <id>report</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>report</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-maven-plugin</artifactId>
+          <version>${quarkus.version}</version>
+        </plugin>
+        <plugin>
+          <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-extension-maven-plugin</artifactId>
+          <version>${quarkus.version}</version>
+        </plugin>
+        <plugin>
+          <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-config-doc-maven-plugin</artifactId>
+          <version>${quarkus.version}</version>
+        </plugin>
+        <plugin>
+          <groupId>org.jacoco</groupId>
+          <artifactId>jacoco-maven-plugin</artifactId>
+          <version>${jacoco.version}</version>
+        </plugin>
+        <plugin>
+          <artifactId>maven-compiler-plugin</artifactId>
+          <configuration>
+            <annotationProcessorPaths>
+              <path>
+                <groupId>io.quarkus</groupId>
+                <artifactId>quarkus-extension-processor</artifactId>
+                <version>${quarkus.version}</version>
+              </path>
+            </annotationProcessorPaths>
+          </configuration>
+        </plugin>
+        <plugin>
+          <!-- The default parser level reads "yield" in a switch block as an identifier. -->
+          <groupId>net.revelc.code</groupId>
+          <artifactId>impsort-maven-plugin</artifactId>
+          <configuration>
+            <compliance>CURRENT</compliance>
+          </configuration>
+        </plugin>
+        <plugin>
+          <artifactId>maven-surefire-plugin</artifactId>
+          <configuration>
+            <argLine>@{argLine} ${test.argLine}</argLine>
+            <!-- One test JVM per module at a time keeps a local run from starving the host. -->
+            <forkCount>1</forkCount>
+          </configuration>
+        </plugin>
+        <plugin>
+          <artifactId>maven-failsafe-plugin</artifactId>
+          <configuration>
+            <argLine>@{argLine} ${test.argLine}</argLine>
+            <forkCount>1</forkCount>
+          </configuration>
+        </plugin>
+        <plugin>
+          <artifactId>maven-javadoc-plugin</artifactId>
+          <configuration>
+            <!-- Doclint would fail the build on inherited Quarkus javadoc. -->
+            <doclint>none</doclint>
+          </configuration>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>docs</id>
+      <activation>
+        <property>
+          <name>performRelease</name>
+          <value>!true</value>
+        </property>
+      </activation>
+      <modules>
+        <module>docs</module>
+      </modules>
+    </profile>
+    <profile>
+      <id>it</id>
+      <activation>
+        <property>
+          <name>performRelease</name>
+          <value>!true</value>
+        </property>
+      </activation>
+      <modules>
+        <module>integration-tests</module>
+      </modules>
+    </profile>
+  </profiles>
+</project>

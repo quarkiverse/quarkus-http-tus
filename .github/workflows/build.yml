@@ -1,0 +1,221 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - "main"
+    paths-ignore:
+      - '.gitignore'
+      - 'CODEOWNERS'
+      - 'LICENSE'
+      - '*.md'
+      - '*.adoc'
+      - '*.txt'
+      - '.all-contributorsrc'
+      - '.github/project.yml'
+  pull_request:
+    paths-ignore:
+      - '.gitignore'
+      - 'CODEOWNERS'
+      - 'LICENSE'
+      - '*.md'
+      - '*.adoc'
+      - '*.txt'
+      - '.all-contributorsrc'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }} with Java ${{ matrix.java }}
+    strategy:
+      fail-fast: false
+      matrix:
+#        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [ubuntu-latest]
+        # The two Java LTS releases Quarkus supports. Native runs on one only: the image does not depend on it.
+        java: [21, 25]
+    runs-on: ${{ matrix.os }}
+    # The S3 store tests (S3UploadStoreContractTest, TusS3StreamingTest) run only when this points at an S3 server.
+    env:
+      TUS_S3_ENDPOINT: http://localhost:9000
+    steps:
+      - name: Prepare git
+        run: git config --global core.autocrlf false
+        if: startsWith(matrix.os, 'windows')
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      # The Maven repository is cached by the pom hash. When the poms change, the newest earlier cache is restored and
+      # Maven fetches only what changed: a cold cache makes every job download everything from Central at once, which
+      # gets the runners rate-limited (429).
+      - name: Restore the Maven repository
+        id: maven-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-pinned-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-pinned-
+
+      - name: Start the S3 server
+        run: |
+          docker run -d --name s3 -p 9000:9090 docker.io/adobe/s3mock
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://localhost:9000/; then
+              echo "S3 is up after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "The S3 server did not come up"; docker logs s3; exit 1
+
+      - name: Build with Maven
+        run: mvn -B -ntp clean install -Dno-format
+
+      # A skipped test looks the same as a passing one at the job level, so check that the S3 tests ran.
+      - name: Verify the S3 store tests ran
+        run: |
+          results=integration-tests/target/surefire-reports
+          for suite in TusS3StreamingTest S3UploadStoreContractTest; do
+            file="$results/TEST-io.quarkiverse.httptus.it.$suite.xml"
+            if [ ! -f "$file" ] || ! grep -q 'skipped="0"' "$file"; then
+              echo "::error::$suite did not run: the S3 server is not reaching the tests"; exit 1
+            fi
+          done
+
+      - name: Build with Maven (Native)
+        if: matrix.java == 21
+        run: mvn -B -ntp install -Dnative -Dquarkus.native.container-build -Dnative.surefire.skip
+
+      # Only a complete, green build on main saves the cache; pull requests read it. Our own snapshots stay out.
+      - name: Drop our own snapshots from the Maven repository
+        if: >-
+          success() && matrix.java == 21 && github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && steps.maven-cache.outputs.cache-hit != 'true'
+        run: rm -rf ~/.m2/repository/io/quarkiverse/httptus
+      - name: Save the Maven repository
+        if: >-
+          success() && matrix.java == 21 && github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-pinned-${{ hashFiles('**/pom.xml') }}
+
+  quarkus-main:
+    name: Quarkus main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Restore the Maven repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-pinned-${{ hashFiles('**/pom.xml') }}
+          restore-keys: maven-pinned-
+
+      # Quarkus main from the snapshot the Quarkus ecosystem CI publishes.
+      # The extension must keep working on it, so every PR builds and tests against it.
+      - name: Install the Quarkus main snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --repo quarkusio/quarkus-ecosystem-ci --limit 30 --json tagName \
+            --jq '[.[] | select(.tagName | startswith("maven-repo-main-"))][0].tagName')
+          echo "Using $tag"
+          gh release download "$tag" --repo quarkusio/quarkus-ecosystem-ci --pattern maven-repo.tar.gz --dir "$RUNNER_TEMP"
+          mkdir -p ~/.m2/repository
+          tar xzf "$RUNNER_TEMP/maven-repo.tar.gz" -C ~/.m2/repository
+
+      - name: Build with Maven against Quarkus main
+        run: mvn -B -ntp clean install -Dno-format -Dquarkus.version=999-SNAPSHOT
+
+  quarkus-streams:
+    name: Find the Quarkus releases to test
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.streams.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The latest release of the current Quarkus stream and of every LTS stream from the oldest supported one (4.0),
+      # as listed by the Quarkus registry. The version the build pins is left out: the build job already tests it.
+      - name: Ask the Quarkus registry
+        id: streams
+        env:
+          OLDEST_SUPPORTED: "4.0"
+        run: |
+          pinned=$(sed -n 's:.*<quarkus.version>\(.*\)</quarkus.version>.*:\1:p' pom.xml | head -1)
+          versions=$(curl -sSf --retry 3 https://registry.quarkus.io/client/platforms | jq -c \
+            --arg min "$OLDEST_SUPPORTED" --arg pinned "$pinned" '
+              .platforms[0] as $p
+              | [$p.streams[]
+                 | select(.id == $p."current-stream-id" or .lts == true)
+                 | select((.id | split(".") | map(tonumber)) >= ($min | split(".") | map(tonumber)))
+                 | .releases[0].version]
+              | unique | map(select(. != $pinned))')
+          echo "Pinned $pinned; also testing $versions"
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+
+  quarkus-released:
+    name: Quarkus ${{ matrix.quarkus }}
+    needs: quarkus-streams
+    if: needs.quarkus-streams.outputs.versions != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        quarkus: ${{ fromJSON(needs.quarkus-streams.outputs.versions) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Restore the Maven repository
+        id: maven-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-quarkus-${{ matrix.quarkus }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-quarkus-${{ matrix.quarkus }}-
+            maven-pinned-
+
+      - name: Build with Maven against Quarkus ${{ matrix.quarkus }}
+        run: mvn -B -ntp clean install -Dno-format -Dquarkus.version=${{ matrix.quarkus }}
+
+      - name: Drop our own snapshots from the Maven repository
+        if: >-
+          success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && steps.maven-cache.outputs.cache-hit != 'true'
+        run: rm -rf ~/.m2/repository/io/quarkiverse/httptus
+      - name: Save the Maven repository
+        if: >-
+          success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-quarkus-${{ matrix.quarkus }}-${{ hashFiles('**/pom.xml') }}

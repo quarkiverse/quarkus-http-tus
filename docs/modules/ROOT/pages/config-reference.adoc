@@ -1,0 +1,15 @@
+= Configuration Reference
+
+include::./includes/attributes.adoc[]
+
+A lock marks the properties that Quarkus fixes at build time. See xref:configuration.adoc[Configuration] for guidance on the server properties.
+
+== Server
+
+include::includes/quarkus-http-tus.adoc[leveloffset=+1]
+
+== Client
+
+The `quarkus.http-tus.client.*` properties come from `quarkus-http-tus-client`. See xref:client.adoc[TUS Client].
+
+include::includes/quarkus-http-tus-client.adoc[leveloffset=+1]
