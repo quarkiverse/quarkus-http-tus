@@ -91,47 +91,26 @@ endif::add-copy-button-to-env-var[]
 |boolean
 |`+++true+++`
 
-a|icon:lock[title=Fixed at build time] [[quarkus-http-tus_quarkus-http-tus-path]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-path[`+++quarkus.http-tus.path+++`]##
+a|icon:lock[title=Fixed at build time] [[quarkus-http-tus_quarkus-http-tus-health-enabled]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-health-enabled[`+++quarkus.http-tus.health.enabled+++`]##
 ifdef::add-copy-button-to-config-props[]
-config_property_copy_button:+++quarkus.http-tus.path+++[]
+config_property_copy_button:+++quarkus.http-tus.health.enabled+++[]
 endif::add-copy-button-to-config-props[]
 
 
 [.description]
 --
-URL path for TUS endpoints.
+Whether a readiness check for the upload store is registered when the SmallRye Health extension is present.
 
 
 ifdef::add-copy-button-to-env-var[]
-Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_PATH+++[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_HEALTH_ENABLED+++[]
 endif::add-copy-button-to-env-var[]
 ifndef::add-copy-button-to-env-var[]
-Environment variable: `+++QUARKUS_HTTP_TUS_PATH+++`
+Environment variable: `+++QUARKUS_HTTP_TUS_HEALTH_ENABLED+++`
 endif::add-copy-button-to-env-var[]
 --
-|string
-|`+++/tus+++`
-
-a| [[quarkus-http-tus_quarkus-http-tus-version]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-version[`+++quarkus.http-tus.version+++`]##
-ifdef::add-copy-button-to-config-props[]
-config_property_copy_button:+++quarkus.http-tus.version+++[]
-endif::add-copy-button-to-config-props[]
-
-
-[.description]
---
-TUS protocol version.
-
-
-ifdef::add-copy-button-to-env-var[]
-Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_VERSION+++[]
-endif::add-copy-button-to-env-var[]
-ifndef::add-copy-button-to-env-var[]
-Environment variable: `+++QUARKUS_HTTP_TUS_VERSION+++`
-endif::add-copy-button-to-env-var[]
---
-|string
-|`+++1.0.0+++`
+|boolean
+|`+++true+++`
 
 a| [[quarkus-http-tus_quarkus-http-tus-max-size]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-max-size[`+++quarkus.http-tus.max-size+++`]##
 ifdef::add-copy-button-to-config-props[]
@@ -141,7 +120,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Maximum upload size in bytes.
+Maximum upload size.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -151,8 +130,8 @@ ifndef::add-copy-button-to-env-var[]
 Environment variable: `+++QUARKUS_HTTP_TUS_MAX_SIZE+++`
 endif::add-copy-button-to-env-var[]
 --
-|long
-|`+++107374182400+++`
+|MemorySize link:#memory-size-note-anchor-quarkus-http-tus_quarkus-http-tus[icon:question-circle[title=More information about the MemorySize format]]
+|`+++100G+++`
 
 a| [[quarkus-http-tus_quarkus-http-tus-extensions]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-extensions[`+++quarkus.http-tus.extensions+++`]##
 ifdef::add-copy-button-to-config-props[]
@@ -162,7 +141,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Active TUS protocol extensions (comma-separated).
+Active TUS protocol extensions.
 
 `checksum-trailer` is absent: reading HTTP request trailers needs eclipse-vertx/vert.x++#++5253, which Vert.x does not yet ship. Announcing it would invite clients to rely on verification that never happens.
 
@@ -174,29 +153,29 @@ ifndef::add-copy-button-to-env-var[]
 Environment variable: `+++QUARKUS_HTTP_TUS_EXTENSIONS+++`
 endif::add-copy-button-to-env-var[]
 --
-|string
-|`+++creation,termination,checksum,expiration,concatenation,concatenation-unfinished,creation-with-upload,creation-defer-length+++`
+|list of string
+|`+++creation+++`, `+++termination+++`, `+++checksum+++`, `+++expiration+++`, `+++concatenation+++`, `+++concatenation-unfinished+++`, `+++creation-with-upload+++`, `+++creation-defer-length+++`
 
-a| [[quarkus-http-tus_quarkus-http-tus-expiration-hours]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-expiration-hours[`+++quarkus.http-tus.expiration-hours+++`]##
+a| [[quarkus-http-tus_quarkus-http-tus-expiration]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-expiration[`+++quarkus.http-tus.expiration+++`]##
 ifdef::add-copy-button-to-config-props[]
-config_property_copy_button:+++quarkus.http-tus.expiration-hours+++[]
+config_property_copy_button:+++quarkus.http-tus.expiration+++[]
 endif::add-copy-button-to-config-props[]
 
 
 [.description]
 --
-Hours after creation at which an upload expires and is removed, complete or not — the application is expected to have moved a finished upload on by then. Set to 0 to disable expiry (no deadline is recorded).
+Time after creation at which an upload expires and is removed, complete or not — the application is expected to have moved a finished upload on by then. Set to 0 to disable expiry (no deadline is recorded).
 
 
 ifdef::add-copy-button-to-env-var[]
-Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_EXPIRATION_HOURS+++[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_EXPIRATION+++[]
 endif::add-copy-button-to-env-var[]
 ifndef::add-copy-button-to-env-var[]
-Environment variable: `+++QUARKUS_HTTP_TUS_EXPIRATION_HOURS+++`
+Environment variable: `+++QUARKUS_HTTP_TUS_EXPIRATION+++`
 endif::add-copy-button-to-env-var[]
 --
-|long
-|`+++24+++`
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|`+++24H+++`
 
 a| [[quarkus-http-tus_quarkus-http-tus-checksum-algorithms]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-checksum-algorithms[`+++quarkus.http-tus.checksum-algorithms+++`]##
 ifdef::add-copy-button-to-config-props[]
@@ -206,7 +185,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Supported checksum algorithms (comma-separated).
+Supported checksum algorithms.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -216,8 +195,8 @@ ifndef::add-copy-button-to-env-var[]
 Environment variable: `+++QUARKUS_HTTP_TUS_CHECKSUM_ALGORITHMS+++`
 endif::add-copy-button-to-env-var[]
 --
-|string
-|`+++sha1,md5,sha256+++`
+|list of string
+|`+++sha1+++`, `+++md5+++`, `+++sha256+++`
 
 a| [[quarkus-http-tus_quarkus-http-tus-rate-limit-requests-per-minute]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-rate-limit-requests-per-minute[`+++quarkus.http-tus.rate-limit-requests-per-minute+++`]##
 ifdef::add-copy-button-to-config-props[]
@@ -290,7 +269,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Maximum chunk size per PATCH request in bytes.
+Maximum chunk size per PATCH request.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -300,71 +279,71 @@ ifndef::add-copy-button-to-env-var[]
 Environment variable: `+++QUARKUS_HTTP_TUS_MAX_CHUNK_SIZE+++`
 endif::add-copy-button-to-env-var[]
 --
-|long
-|`+++10485760+++`
+|MemorySize link:#memory-size-note-anchor-quarkus-http-tus_quarkus-http-tus[icon:question-circle[title=More information about the MemorySize format]]
+|`+++10M+++`
 
-a| [[quarkus-http-tus_quarkus-http-tus-stale-upload-hours]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-stale-upload-hours[`+++quarkus.http-tus.stale-upload-hours+++`]##
+a| [[quarkus-http-tus_quarkus-http-tus-stale-upload-timeout]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-stale-upload-timeout[`+++quarkus.http-tus.stale-upload-timeout+++`]##
 ifdef::add-copy-button-to-config-props[]
-config_property_copy_button:+++quarkus.http-tus.stale-upload-hours+++[]
+config_property_copy_button:+++quarkus.http-tus.stale-upload-timeout+++[]
 endif::add-copy-button-to-config-props[]
 
 
 [.description]
 --
-Hours of inactivity before an incomplete upload is considered stale and eligible for cleanup. Set to 0 to disable stale upload cleanup.
+Time without activity after which an incomplete upload is considered stale and eligible for cleanup. Set to 0 to disable stale upload cleanup.
 
 
 ifdef::add-copy-button-to-env-var[]
-Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_STALE_UPLOAD_HOURS+++[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_STALE_UPLOAD_TIMEOUT+++[]
 endif::add-copy-button-to-env-var[]
 ifndef::add-copy-button-to-env-var[]
-Environment variable: `+++QUARKUS_HTTP_TUS_STALE_UPLOAD_HOURS+++`
+Environment variable: `+++QUARKUS_HTTP_TUS_STALE_UPLOAD_TIMEOUT+++`
 endif::add-copy-button-to-env-var[]
 --
-|long
-|`+++6+++`
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|`+++6H+++`
 
-a| [[quarkus-http-tus_quarkus-http-tus-lock-timeout-seconds]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-lock-timeout-seconds[`+++quarkus.http-tus.lock-timeout-seconds+++`]##
+a| [[quarkus-http-tus_quarkus-http-tus-lock-timeout]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-lock-timeout[`+++quarkus.http-tus.lock-timeout+++`]##
 ifdef::add-copy-button-to-config-props[]
-config_property_copy_button:+++quarkus.http-tus.lock-timeout-seconds+++[]
+config_property_copy_button:+++quarkus.http-tus.lock-timeout+++[]
 endif::add-copy-button-to-config-props[]
 
 
 [.description]
 --
-Seconds after which an upload lock that has seen no activity is considered abandoned and may be reclaimed. A lock is refreshed as long as bytes are flowing, so this only bounds a holder that died or stalled — set it above the longest pause a healthy client may make mid-chunk. Set to 0 to disable reclamation: a lock is then held until released. Applies to the bundled local file store.
+Time after which an upload lock that has seen no activity is considered abandoned and may be reclaimed. A lock is refreshed as long as bytes are flowing, so this only bounds a holder that died or stalled — set it above the longest pause a healthy client may make mid-chunk. Set to 0 to disable reclamation: a lock is then held until released. Applies to the bundled local file store.
 
 
 ifdef::add-copy-button-to-env-var[]
-Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_LOCK_TIMEOUT_SECONDS+++[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_LOCK_TIMEOUT+++[]
 endif::add-copy-button-to-env-var[]
 ifndef::add-copy-button-to-env-var[]
-Environment variable: `+++QUARKUS_HTTP_TUS_LOCK_TIMEOUT_SECONDS+++`
+Environment variable: `+++QUARKUS_HTTP_TUS_LOCK_TIMEOUT+++`
 endif::add-copy-button-to-env-var[]
 --
-|long
-|`+++30+++`
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|`+++30S+++`
 
-a| [[quarkus-http-tus_quarkus-http-tus-sse-hold-open-timeout-seconds]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-sse-hold-open-timeout-seconds[`+++quarkus.http-tus.sse-hold-open-timeout-seconds+++`]##
+a| [[quarkus-http-tus_quarkus-http-tus-sse-hold-open-timeout]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-sse-hold-open-timeout[`+++quarkus.http-tus.sse-hold-open-timeout+++`]##
 ifdef::add-copy-button-to-config-props[]
-config_property_copy_button:+++quarkus.http-tus.sse-hold-open-timeout-seconds+++[]
+config_property_copy_button:+++quarkus.http-tus.sse-hold-open-timeout+++[]
 endif::add-copy-button-to-config-props[]
 
 
 [.description]
 --
-Seconds a held-open SSE events stream may outlive its upload's completion before the framework closes it anyway. The backstop for a consumer that called `TusSseService.holdOpen` but whose `finish` never comes — without it an abandoned pipeline would leak the sink forever. Counted from the completion event.
+Time a held-open SSE events stream may outlive its upload's completion before the framework closes it anyway. The backstop for a consumer that called `TusSseService.holdOpen` but whose `finish` never comes — without it an abandoned pipeline would leak the sink forever. Counted from the completion event.
 
 
 ifdef::add-copy-button-to-env-var[]
-Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_SSE_HOLD_OPEN_TIMEOUT_SECONDS+++[]
+Environment variable: env_var_with_copy_button:+++QUARKUS_HTTP_TUS_SSE_HOLD_OPEN_TIMEOUT+++[]
 endif::add-copy-button-to-env-var[]
 ifndef::add-copy-button-to-env-var[]
-Environment variable: `+++QUARKUS_HTTP_TUS_SSE_HOLD_OPEN_TIMEOUT_SECONDS+++`
+Environment variable: `+++QUARKUS_HTTP_TUS_SSE_HOLD_OPEN_TIMEOUT+++`
 endif::add-copy-button-to-env-var[]
 --
-|long
-|`+++300+++`
+|link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html[Duration] link:#duration-note-anchor-quarkus-http-tus_quarkus-http-tus[icon:question-circle[title=More information about the Duration format]]
+|`+++5M+++`
 
 a| [[quarkus-http-tus_quarkus-http-tus-max-concat-parts]] [.property-path]##link:#quarkus-http-tus_quarkus-http-tus-max-concat-parts[`+++quarkus.http-tus.max-concat-parts+++`]##
 ifdef::add-copy-button-to-config-props[]
@@ -389,3 +368,32 @@ endif::add-copy-button-to-env-var[]
 
 |===
 
+ifndef::no-duration-note[]
+[NOTE]
+[id=duration-note-anchor-quarkus-http-tus_quarkus-http-tus]
+.About the Duration format
+====
+To write duration values, use the standard `java.time.Duration` format.
+See the link:https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/time/Duration.html#parse(java.lang.CharSequence)[Duration#parse() Java API documentation] for more information.
+
+You can also use a simplified format, starting with a number:
+
+* If the value is only a number, it represents time in seconds.
+* If the value is a number followed by `ms`, it represents time in milliseconds.
+
+In other cases, the simplified format is translated to the `java.time.Duration` format for parsing:
+
+* If the value is a number followed by `h`, `m`, or `s`, it is prefixed with `PT`.
+* If the value is a number followed by `d`, it is prefixed with `P`.
+====
+endif::no-duration-note[]
+ifndef::no-memory-size-note[]
+[NOTE]
+[id=memory-size-note-anchor-quarkus-http-tus_quarkus-http-tus]
+.About the MemorySize format
+====
+A size configuration option recognizes strings in this format (shown as a regular expression): `[0-9]+[KkMmGgTtPpEeZzYy]?`.
+
+If no suffix is given, assume bytes.
+====
+endif::no-memory-size-note[]

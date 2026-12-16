@@ -15,9 +15,9 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.Test;
 
+import io.quarkiverse.httptus.runtime.store.LocalFileUploadStore;
 import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadStore;
-import io.quarkiverse.httptus.runtime.store.LocalFileUploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 
 @QuarkusTest

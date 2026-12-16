@@ -1,5 +1,6 @@
 package io.quarkiverse.httptus.spi;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -193,11 +194,11 @@ public interface UploadStore {
     }
 
     /**
-     * Removes incomplete uploads with no activity for {@code staleHours}.
+     * Removes incomplete uploads with no activity for {@code inactivity}.
      *
      * @return the uploads actually removed, which is what the scheduler logs
      */
-    default Uni<List<String>> cleanupStaleUploads(long staleHours) {
+    default Uni<List<String>> cleanupStaleUploads(Duration inactivity) {
         return Uni.createFrom().item(List.of());
     }
 

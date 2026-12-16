@@ -22,8 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
-import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -44,7 +44,7 @@ class TusLockTimeoutTest {
     public static class ShortLockTimeoutProfile implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
-            return Map.of("quarkus.http-tus.lock-timeout-seconds", "1");
+            return Map.of("quarkus.http-tus.lock-timeout", "1S");
         }
     }
 

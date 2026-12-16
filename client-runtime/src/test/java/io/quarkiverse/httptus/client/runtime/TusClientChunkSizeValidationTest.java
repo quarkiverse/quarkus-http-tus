@@ -1,12 +1,11 @@
 package io.quarkiverse.httptus.client.runtime;
 
-import io.quarkiverse.httptus.client.TusUploadRequest;
-import io.quarkiverse.httptus.client.TusClientOptions;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -14,8 +13,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import io.quarkiverse.httptus.client.TusClientOptions;
+import io.quarkiverse.httptus.client.TusUploadRequest;
 import io.quarkiverse.httptus.client.runtime.config.TusClientRuntimeConfig;
 import io.quarkiverse.httptus.client.source.UploadSource;
+import io.quarkus.runtime.configuration.MemorySize;
 import io.smallrye.mutiny.Multi;
 import io.vertx.core.buffer.Buffer;
 
@@ -79,8 +81,8 @@ class TusClientChunkSizeValidationTest {
             }
 
             @Override
-            public long chunkSize() {
-                return chunkSize;
+            public MemorySize chunkSize() {
+                return new MemorySize(BigInteger.valueOf(chunkSize));
             }
 
             @Override

@@ -6,12 +6,15 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.health.HealthCheck;
 import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.eclipse.microprofile.health.Readiness;
+import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.spi.UploadStore;
 
 @Readiness
 @ApplicationScoped
 public class TusHealthCheck implements HealthCheck {
+
+    private static final Logger LOG = Logger.getLogger(TusHealthCheck.class);
 
     @Inject
     UploadStore uploadStore;
@@ -22,7 +25,9 @@ public class TusHealthCheck implements HealthCheck {
             uploadStore.findUploadInfo("health-check-probe").await().atMost(java.time.Duration.ofSeconds(5));
             return HealthCheckResponse.named("TUS Upload Store").up().build();
         } catch (Exception e) {
-            return HealthCheckResponse.named("TUS Upload Store").down().withData("error", e.getMessage()).build();
+            // Logged, not returned: the message can name internal paths, and the endpoint is often public.
+            LOG.warn("The TUS upload store is not ready", e);
+            return HealthCheckResponse.named("TUS Upload Store").down().build();
         }
     }
 }

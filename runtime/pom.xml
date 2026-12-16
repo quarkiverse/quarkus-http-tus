@@ -57,6 +57,9 @@
             </goals>
             <configuration>
               <deployment>${project.groupId}:quarkus-http-tus-deployment:${project.version}</deployment>
+              <conditionalDevDependencies>
+                <artifact>${project.groupId}:quarkus-http-tus-dev:${project.version}</artifact>
+              </conditionalDevDependencies>
             </configuration>
           </execution>
         </executions>

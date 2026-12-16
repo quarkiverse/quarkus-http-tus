@@ -1,7 +1,11 @@
 package io.quarkiverse.httptus.runtime.config;
 
+import java.time.Duration;
+import java.util.List;
+
 import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
+import io.quarkus.runtime.configuration.MemorySize;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 
@@ -10,40 +14,34 @@ import io.smallrye.config.WithDefault;
 public interface TusRuntimeConfig {
 
     /**
-     * TUS protocol version.
+     * Maximum upload size.
      */
-    @WithDefault("1.0.0")
-    String version();
+    @WithDefault("100G")
+    MemorySize maxSize();
 
     /**
-     * Maximum upload size in bytes.
-     */
-    @WithDefault("107374182400")
-    long maxSize();
-
-    /**
-     * Active TUS protocol extensions (comma-separated).
+     * Active TUS protocol extensions.
      * <p>
      * {@code checksum-trailer} is absent: reading HTTP request trailers needs
      * eclipse-vertx/vert.x#5253, which Vert.x does not yet ship. Announcing it would invite
      * clients to rely on verification that never happens.
      */
     @WithDefault("creation,termination,checksum,expiration,concatenation,concatenation-unfinished,creation-with-upload,creation-defer-length")
-    String extensions();
+    List<String> extensions();
 
     /**
-     * Hours after creation at which an upload expires and is removed, complete or not — the
+     * Time after creation at which an upload expires and is removed, complete or not — the
      * application is expected to have moved a finished upload on by then. Set to 0 to disable
      * expiry (no deadline is recorded).
      */
-    @WithDefault("24")
-    long expirationHours();
+    @WithDefault("24H")
+    Duration expiration();
 
     /**
-     * Supported checksum algorithms (comma-separated).
+     * Supported checksum algorithms.
      */
     @WithDefault("sha1,md5,sha256")
-    String checksumAlgorithms();
+    List<String> checksumAlgorithms();
 
     /**
      * Maximum requests per minute per client for rate limiting.
@@ -63,36 +61,36 @@ public interface TusRuntimeConfig {
     StoreConfig store();
 
     /**
-     * Maximum chunk size per PATCH request in bytes.
+     * Maximum chunk size per PATCH request.
      */
-    @WithDefault("10485760")
-    long maxChunkSize();
+    @WithDefault("10M")
+    MemorySize maxChunkSize();
 
     /**
-     * Hours of inactivity before an incomplete upload is considered stale and eligible for cleanup.
+     * Time without activity after which an incomplete upload is considered stale and eligible for cleanup.
      * Set to 0 to disable stale upload cleanup.
      */
-    @WithDefault("6")
-    long staleUploadHours();
+    @WithDefault("6H")
+    Duration staleUploadTimeout();
 
     /**
-     * Seconds after which an upload lock that has seen no activity is considered abandoned and
+     * Time after which an upload lock that has seen no activity is considered abandoned and
      * may be reclaimed. A lock is refreshed as long as bytes are flowing, so this only bounds a
      * holder that died or stalled — set it above the longest pause a healthy client may make
      * mid-chunk. Set to 0 to disable reclamation: a lock is then held until released. Applies
      * to the bundled local file store.
      */
-    @WithDefault("30")
-    long lockTimeoutSeconds();
+    @WithDefault("30S")
+    Duration lockTimeout();
 
     /**
-     * Seconds a held-open SSE events stream may outlive its upload's completion before the
+     * Time a held-open SSE events stream may outlive its upload's completion before the
      * framework closes it anyway. The backstop for a consumer that called
      * {@code TusSseService.holdOpen} but whose {@code finish} never comes — without it an
      * abandoned pipeline would leak the sink forever. Counted from the completion event.
      */
-    @WithDefault("300")
-    long sseHoldOpenTimeoutSeconds();
+    @WithDefault("5M")
+    Duration sseHoldOpenTimeout();
 
     /**
      * Maximum number of partial uploads a single {@code Upload-Concat: final} request may

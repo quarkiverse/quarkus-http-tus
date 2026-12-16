@@ -5,6 +5,7 @@ import java.util.Optional;
 
 import io.quarkus.runtime.annotations.ConfigPhase;
 import io.quarkus.runtime.annotations.ConfigRoot;
+import io.quarkus.runtime.configuration.MemorySize;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 
@@ -18,10 +19,10 @@ public interface TusClientRuntimeConfig {
     Optional<String> url();
 
     /**
-     * Chunk size for uploads in bytes.
+     * Chunk size for uploads.
      */
-    @WithDefault("10485760")
-    long chunkSize();
+    @WithDefault("10M")
+    MemorySize chunkSize();
 
     /**
      * Checksum algorithm to use (optional).

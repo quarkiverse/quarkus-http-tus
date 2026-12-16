@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import io.quarkiverse.httptus.event.*;
 import io.quarkiverse.httptus.runtime.TusMethodOverrideFilter;
 import io.quarkiverse.httptus.runtime.TusResumableResponseFilter;
 import io.quarkiverse.httptus.runtime.TusUploadAuthorizer;
@@ -16,10 +17,8 @@ import io.quarkiverse.httptus.runtime.UploadStoreStartup;
 import io.quarkiverse.httptus.runtime.UploadWriter;
 import io.quarkiverse.httptus.runtime.auth.TusAuthFilter;
 import io.quarkiverse.httptus.runtime.config.TusBuildTimeConfig;
-import io.quarkiverse.httptus.event.*;
 import io.quarkiverse.httptus.runtime.health.TusHealthCheck;
 import io.quarkiverse.httptus.runtime.metrics.TusMetricsService;
-import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.runtime.model.UploadProgress;
 import io.quarkiverse.httptus.runtime.ratelimit.TusRateLimitFilter;
 import io.quarkiverse.httptus.runtime.ratelimit.TusRateLimitService;
@@ -28,6 +27,7 @@ import io.quarkiverse.httptus.runtime.sse.TusSseEventBridge;
 import io.quarkiverse.httptus.runtime.sse.TusSseResource;
 import io.quarkiverse.httptus.runtime.sse.TusSseStreams;
 import io.quarkiverse.httptus.runtime.store.LocalFileUploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.deployment.Capabilities;
 import io.quarkus.deployment.Capability;
@@ -37,7 +37,6 @@ import io.quarkus.deployment.builditem.AdditionalIndexedClassesBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 import io.quarkus.deployment.metrics.MetricsCapabilityBuildItem;
-import io.quarkus.runtime.configuration.ConfigurationException;
 import io.quarkus.runtime.metrics.MetricsFactory;
 
 class TusProcessor {
@@ -47,22 +46,6 @@ class TusProcessor {
     @BuildStep
     FeatureBuildItem feature() {
         return new FeatureBuildItem(FEATURE);
-    }
-
-    /**
-     * JAX-RS needs a constant {@code @Path}, so the endpoints cannot be relocated by
-     * configuration. Failing the build beats the previous behaviour, where a changed path
-     * left the endpoints in place but stopped the auth and rate-limit filters from matching
-     * them — silently serving TUS unauthenticated.
-     */
-    private static void validateTusPath(TusBuildTimeConfig config) {
-        if (!TusUploadResource.TUS_PATH.equals(config.path())) {
-            throw new ConfigurationException(
-                    "quarkus.http-tus.path is set to '" + config.path() + "' but the TUS endpoints are "
-                            + "mounted at '" + TusUploadResource.TUS_PATH + "' and cannot be moved. "
-                            + "Remove the property, or place the application behind a reverse proxy "
-                            + "that rewrites the prefix.");
-        }
     }
 
     @BuildStep
@@ -87,8 +70,6 @@ class TusProcessor {
     void indexedJaxRsClasses(TusBuildTimeConfig config,
             Capabilities capabilities,
             BuildProducer<AdditionalIndexedClassesBuildItem> producer) {
-        validateTusPath(config);
-
         List<String> classNames = new ArrayList<>();
         classNames.add(TusUploadResource.class.getName());
         classNames.add(TusResumableResponseFilter.class.getName());
@@ -106,7 +87,7 @@ class TusProcessor {
         if (config.methodOverrideEnabled()) {
             classNames.add(TusMethodOverrideFilter.class.getName());
         }
-        if (capabilities.isPresent(Capability.SMALLRYE_HEALTH)) {
+        if (config.healthEnabled() && capabilities.isPresent(Capability.SMALLRYE_HEALTH)) {
             classNames.add(TusHealthCheck.class.getName());
         }
 
@@ -164,8 +145,8 @@ class TusProcessor {
     }
 
     @BuildStep
-    AdditionalBeanBuildItem tusHealthCheck(Capabilities capabilities) {
-        if (!capabilities.isPresent(Capability.SMALLRYE_HEALTH)) {
+    AdditionalBeanBuildItem tusHealthCheck(TusBuildTimeConfig config, Capabilities capabilities) {
+        if (!config.healthEnabled() || !capabilities.isPresent(Capability.SMALLRYE_HEALTH)) {
             return new AdditionalBeanBuildItem.Builder().build();
         }
         return AdditionalBeanBuildItem.builder()

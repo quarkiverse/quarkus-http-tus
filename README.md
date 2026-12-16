@@ -46,18 +46,18 @@ The extension works out of the box with sensible defaults. Add to `application.p
 
 ```properties
 # Max upload size (default: 100 GB)
-quarkus.http-tus.max-size=1073741824
+quarkus.http-tus.max-size=1G
 
 # Upload storage directory (default: ${java.io.tmpdir}/quarkus-http-tus-uploads)
 quarkus.http-tus.store.local.upload-dir=/var/uploads
 
-# Hours after creation at which an upload expires, complete or not (default: 24)
-quarkus.http-tus.expiration-hours=48
+# Time after creation at which an upload expires, complete or not (default: 24 hours)
+quarkus.http-tus.expiration=48H
 ```
 
 ### TUS Endpoints
 
-The extension registers the following endpoints at the configured path (default `/tus`):
+The extension registers the following endpoints at `/tus`:
 
 | Method | Path | Description |
 |---|---|---|

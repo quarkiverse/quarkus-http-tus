@@ -33,11 +33,13 @@ Build time properties are fixed at application build and cannot be changed at ru
 | `true`
 | Whether the `X-HTTP-Method-Override` filter is registered. Required by the TUS core protocol so that clients behind proxies which block `PATCH` and `DELETE` can still upload. Disable it only if something in front of the application enforces rules based on the HTTP method.
 
-| `quarkus.http-tus.path`
-| `String`
-| `/tus`
-| The path of the TUS endpoints. The extension always serves them at `/tus`, below `quarkus.http.root-path` and `quarkus.rest.path`. Any other value fails the build. The `Location` header includes both prefixes. To serve TUS under a different prefix, put the application behind a reverse proxy that rewrites it.
+| `quarkus.http-tus.health.enabled`
+| `boolean`
+| `true`
+| Whether a readiness check for the upload store is registered when the SmallRye Health extension is present. The check asks the store for an upload that does not exist. If the store fails, the check reports `DOWN` and the cause goes to the log, not to the response.
 |===
+
+The endpoints are always at `/tus`, below `quarkus.http.root-path` and `quarkus.rest.path`. The `Location` header includes both prefixes. To serve TUS under a different prefix, put the application behind a reverse proxy that rewrites it.
 
 NOTE: Authorization is per upload. When `quarkus.http-tus.auth-enabled` is `true`, the principal that created an upload is recorded, and HEAD, PATCH, DELETE and concatenation requests from any other principal are answered with `404 Not Found`. Uploads created while auth was disabled have no recorded owner and stay accessible to everyone.
 
@@ -49,33 +51,28 @@ Runtime properties can be overridden at startup via `application.properties`, en
 |===
 | Property | Type | Default | Description
 
-| `quarkus.http-tus.version`
-| `String`
-| `1.0.0`
-| TUS protocol version reported in `Tus-Resumable` and `Tus-Version` response headers.
-
 | `quarkus.http-tus.max-size`
-| `long`
-| `107374182400` (100 GB)
-| Maximum upload size in bytes. Reported in the `Tus-Max-Size` header. Uploads exceeding this size are rejected with 413.
+| `MemorySize`
+| `100G`
+| Maximum upload size. Reported in the `Tus-Max-Size` header. Uploads exceeding this size are rejected with 413.
 
 | `quarkus.http-tus.extensions`
-| `String`
+| list of `String`
 | `creation,termination,checksum,expiration,concatenation,concatenation-unfinished,creation-with-upload,creation-defer-length`
 | Comma-separated list of active TUS protocol extensions. Reported in the `Tus-Extension` header.
 
-| `quarkus.http-tus.expiration-hours`
-| `long`
-| `24`
-| Hours after creation at which an upload expires, reported in `Upload-Expires`. The deadline is set once, when the upload is created, and applies to *completed uploads too*: an upload that finished but was never collected is removed like any other once its deadline passes. The extension ships primitives, not a destination -- an application observes `TusUploadCompletedEvent` and moves the file where it belongs before then. Expired uploads are removed by the expiration scheduler (runs hourly) and on the next HEAD or PATCH that finds them expired (answered with 410). `0` disables expiry: no deadline is recorded and nothing is ever removed for age (the `expiration` extension may then be dropped from `quarkus.http-tus.extensions`, as no `Upload-Expires` is sent). Negative values fail at boot.
+| `quarkus.http-tus.expiration`
+| `Duration`
+| `24H`
+| Time after creation at which an upload expires, reported in `Upload-Expires`. The deadline is set once, when the upload is created, and applies to *completed uploads too*: an upload that finished but was never collected is removed like any other once its deadline passes. The extension ships primitives, not a destination -- an application observes `TusUploadCompletedEvent` and moves the file where it belongs before then. Expired uploads are removed by the expiration scheduler (runs hourly) and on the next HEAD or PATCH that finds them expired (answered with 410). `0` disables expiry: no deadline is recorded and nothing is ever removed for age (the `expiration` extension may then be dropped from `quarkus.http-tus.extensions`, as no `Upload-Expires` is sent). Negative values fail at boot.
 
-| `quarkus.http-tus.stale-upload-hours`
-| `long`
-| `6`
-| Hours without activity after which an *incomplete* upload is removed by the stale-upload scheduler (runs hourly), independently of its expiry deadline; activity is any committed chunk. `0` disables the cleanup. Completed uploads are never stale; only `expiration-hours` removes those.
+| `quarkus.http-tus.stale-upload-timeout`
+| `Duration`
+| `6H`
+| Time without activity after which an *incomplete* upload is removed by the stale-upload scheduler (runs hourly), independently of its expiry deadline; activity is any committed chunk. `0` disables the cleanup. Completed uploads are never stale; only `expiration` removes those.
 
 | `quarkus.http-tus.checksum-algorithms`
-| `String`
+| list of `String`
 | `sha1,md5,sha256`
 | Comma-separated list of supported checksum algorithms. Reported in the `Tus-Checksum-Algorithm` header.
 
@@ -85,19 +82,19 @@ Runtime properties can be overridden at startup via `application.properties`, en
 | Directory where the default local file store writes upload data. Created automatically if it does not exist. *The default lives under `java.io.tmpdir`, which the operating system may clean at any time and which is rarely on the volume you want uploads on; a production deployment must set this to a dedicated directory.*
 
 | `quarkus.http-tus.max-chunk-size`
-| `long`
-| `10485760` (10 MB)
-| Maximum chunk size per PATCH request in bytes. Enforced on both PATCH uploads and creation-with-upload POST requests. Requests exceeding this limit receive a 413 response. *Raising it above 10 MB also requires raising Quarkus's own body limit, `quarkus.http.limits.max-body-size` (default `10240K`), or the HTTP layer rejects the request before the extension sees it.* Chunk bodies stream through the store, so a large chunk does not mean a large heap: the bundled store was measured writing a 400 MB chunk inside a 512 MB heap.
+| `MemorySize`
+| `10M`
+| Maximum chunk size per PATCH request. Enforced on both PATCH uploads and creation-with-upload POST requests. Requests exceeding this limit receive a 413 response. *Raising it above 10 MB also requires raising Quarkus's own body limit, `quarkus.http.limits.max-body-size` (default `10240K`), or the HTTP layer rejects the request before the extension sees it.* Chunk bodies stream through the store, so a large chunk does not mean a large heap: the bundled store was measured writing a 400 MB chunk inside a 512 MB heap.
 
-| `quarkus.http-tus.lock-timeout-seconds`
-| `long`
-| `30`
-| Seconds of inactivity after which an upload's lock is considered abandoned and may be reclaimed. The lock is held for the whole of a chunk transfer and refreshed as bytes arrive, so this only bounds a holder that died or stalled. A concatenation keeps its locks for as long as its copy runs, however long that takes; set it above the longest pause a healthy client may make mid-chunk. A holder whose lock was reclaimed is fenced: anything it still writes, commits or rolls back is refused, so a stalled request that wakes up cannot damage what the reclaimer stored. `0` disables reclamation: a lock is then held until its holder releases it, and a holder that never does leaves the upload locked (423) for good. Negative values fail at boot. Applies to the bundled local file store.
+| `quarkus.http-tus.lock-timeout`
+| `Duration`
+| `30S`
+| Time without activity after which an upload's lock is considered abandoned and may be reclaimed. The lock is held for the whole of a chunk transfer and refreshed as bytes arrive, so this only bounds a holder that died or stalled. A concatenation keeps its locks for as long as its copy runs, however long that takes; set it above the longest pause a healthy client may make mid-chunk. A holder whose lock was reclaimed is fenced: anything it still writes, commits or rolls back is refused, so a stalled request that wakes up cannot damage what the reclaimer stored. `0` disables reclamation: a lock is then held until its holder releases it, and a holder that never does leaves the upload locked (423) for good. Negative values fail at boot. Applies to the bundled local file store.
 
-| `quarkus.http-tus.sse-hold-open-timeout-seconds`
-| `long`
-| `300`
-| Seconds a held-open SSE events stream may outlive its upload's completion before the server closes it anyway. Only affects uploads for which `TusSseService.holdOpen` was called; see xref:sse.adoc[SSE]. The backstop for a post-upload pipeline that never calls `finish`.
+| `quarkus.http-tus.sse-hold-open-timeout`
+| `Duration`
+| `5M`
+| Time a held-open SSE events stream may outlive its upload's completion before the server closes it anyway. Only affects uploads for which `TusSseService.holdOpen` was called; see xref:sse.adoc[SSE]. The backstop for a post-upload pipeline that never calls `finish`.
 
 | `quarkus.http-tus.max-concat-parts`
 | `int`
@@ -190,13 +187,13 @@ export QUARKUS_HTTP_TUS_EXPIRATION_HOURS=48
 [source,properties]
 ----
 # Limit uploads to 1 GB
-quarkus.http-tus.max-size=1073741824
+quarkus.http-tus.max-size=1G
 
 # Store uploads in a dedicated directory
 quarkus.http-tus.store.local.upload-dir=/var/data/uploads
 
 # Remove uploads, finished or not, 12 hours after creation
-quarkus.http-tus.expiration-hours=12
+quarkus.http-tus.expiration=12H
 
 # Only support creation and termination extensions
 quarkus.http-tus.extensions=creation,termination

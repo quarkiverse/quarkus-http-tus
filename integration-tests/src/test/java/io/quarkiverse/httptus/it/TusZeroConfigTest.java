@@ -17,10 +17,10 @@ import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 
 /**
- * Zero means "off" for every duration in the configuration, the way {@code stale-upload-hours}
+ * Zero means "off" for every duration in the configuration, the way {@code stale-upload-timeout}
  * already documents it. It used to mean the opposite for these two: an upload with
- * {@code expiration-hours=0} expired the instant it was created (every HEAD answered 410), and
- * {@code lock-timeout-seconds=0} made every lock reclaimable by the next request, which is no
+ * {@code expiration=0} expired the instant it was created (every HEAD answered 410), and
+ * {@code lock-timeout=0} made every lock reclaimable by the next request, which is no
  * lock at all.
  */
 @QuarkusTest
@@ -31,8 +31,8 @@ class TusZeroConfigTest {
         @Override
         public Map<String, String> getConfigOverrides() {
             return Map.of(
-                    "quarkus.http-tus.expiration-hours", "0",
-                    "quarkus.http-tus.lock-timeout-seconds", "0");
+                    "quarkus.http-tus.expiration", "0",
+                    "quarkus.http-tus.lock-timeout", "0");
         }
     }
 

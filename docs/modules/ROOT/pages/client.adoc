@@ -305,9 +305,9 @@ All client configuration is under the `quarkus.http-tus.client` prefix, and ever
 | Base URL of the target TUS server. Required for the CDI-injected `TusClient` to be usable; if unset, injection still succeeds but the client fails on first use.
 
 | `quarkus.http-tus.client.chunk-size`
-| `long`
-| `10485760` (10 MB)
-| Size, in bytes, of each PATCH the client sends. Must be between 1 and `Integer.MAX_VALUE`; anything else fails at boot (or at build time for `TusClientOptions`/`TusUploadRequest`).
+| `MemorySize`
+| `10M`
+| Size of each PATCH the client sends. Must be between 1 and `Integer.MAX_VALUE`; anything else fails at boot (or at build time for `TusClientOptions`/`TusUploadRequest`).
 
 | `quarkus.http-tus.client.checksum-algorithm`
 | `String`

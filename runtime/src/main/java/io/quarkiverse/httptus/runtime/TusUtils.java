@@ -21,9 +21,8 @@ public final class TusUtils {
     }
 
     /**
-     * Whether a request path falls under the TUS endpoints. Deliberately compares against
-     * where the resources are actually mounted rather than {@code quarkus.http-tus.path}: filters
-     * that gate on configuration stop matching if the two ever diverge.
+     * Whether a request path falls under the TUS endpoints. Compares against
+     * where the resources are actually mounted.
      */
     public static boolean isTusPath(String requestPath) {
         if (requestPath == null) {

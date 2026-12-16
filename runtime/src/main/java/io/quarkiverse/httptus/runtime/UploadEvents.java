@@ -12,9 +12,9 @@ import io.quarkiverse.httptus.event.TusConcatenationCompletedEvent;
 import io.quarkiverse.httptus.event.TusUploadCompletedEvent;
 import io.quarkiverse.httptus.event.TusUploadCreatedEvent;
 import io.quarkiverse.httptus.event.TusUploadTerminatedEvent;
-import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.runtime.model.UploadProgress;
 import io.quarkiverse.httptus.runtime.sse.TusSseStreams;
+import io.quarkiverse.httptus.spi.UploadInfo;
 
 /**
  * Everything the extension tells the outside world about an upload: the CDI lifecycle events,
