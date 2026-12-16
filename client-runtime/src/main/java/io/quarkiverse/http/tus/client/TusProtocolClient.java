@@ -239,7 +239,7 @@ public class TusProtocolClient implements AutoCloseable {
                         }
                         return req.send(exchange.track(body)).onFailure().transform(exchange::cause);
                     })
-                    .flatMap(exchange::discardBody)
+                    .call(exchange::responseEnd)
                     .onTermination().invoke(exchange::terminated)
                     .flatMap(resp -> {
                         if (expectedStatuses.contains(resp.statusCode())) {
@@ -283,9 +283,13 @@ public class TusProtocolClient implements AutoCloseable {
         private boolean bodyPending;
         private boolean sending;
         private boolean terminated;
+        private final Promise<Void> responseEnd = Promise.promise();
 
         synchronized void opened(HttpClientRequest request) {
             this.request = request;
+            // Not once the request has been sent: the source of its body may complete on another
+            // thread, and the response may be over by then.
+            request.response().onSuccess(this::discardBody);
             if (terminated) {
                 request.reset();
             }
@@ -295,17 +299,19 @@ public class TusProtocolClient implements AutoCloseable {
             sending = true;
         }
 
-        /** Waits for the end of the response, which makes the connection available again. */
-        Uni<HttpClientResponse> discardBody(HttpClientResponse response) {
-            Promise<Void> end = Promise.promise();
+        private void discardBody(io.vertx.core.http.HttpClientResponse response) {
             AtomicInteger received = new AtomicInteger();
-            response.getDelegate().handler(buffer -> {
-                if (received.addAndGet(buffer.length()) > MAX_RESPONSE_BODY && end.tryComplete()) {
+            response.handler(buffer -> {
+                if (received.addAndGet(buffer.length()) > MAX_RESPONSE_BODY && responseEnd.tryComplete()) {
                     cutOff(null);
                 }
             });
-            response.getDelegate().end().onComplete(v -> end.tryComplete(), end::tryFail);
-            return Uni.createFrom().completionStage(end.future().toCompletionStage()).replaceWith(response);
+            response.end().onComplete(v -> responseEnd.tryComplete(), responseEnd::tryFail);
+        }
+
+        /** The end of the response, which makes the connection available again. */
+        Uni<Void> responseEnd() {
+            return Uni.createFrom().completionStage(responseEnd.future().toCompletionStage());
         }
 
         Multi<io.vertx.core.buffer.Buffer> track(Multi<io.vertx.core.buffer.Buffer> body) {
