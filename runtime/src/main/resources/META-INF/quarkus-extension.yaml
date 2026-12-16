@@ -1,5 +1,5 @@
 name: "TUS resumable uploads"
-description: "Receive large file uploads that continue where they stopped after a connection failure"
+description: "Receive resumable file uploads over the TUS protocol, with CDI events, live progress, checksums, parallel uploads and pluggable storage"
 artifactId: "quarkus-http-tus"
 metadata:
   keywords:
