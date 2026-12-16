@@ -3,9 +3,12 @@ package io.quarkiverse.httptus.runtime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+
+import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.spi.UploadStore;
@@ -21,6 +24,8 @@ import io.smallrye.mutiny.infrastructure.Infrastructure;
  */
 @ApplicationScoped
 public class UploadConcatenator {
+
+    private static final Logger LOG = Logger.getLogger(UploadConcatenator.class);
 
     @Inject
     UploadStore uploadStore;
@@ -72,29 +77,35 @@ public class UploadConcatenator {
      * incomplete. Resolves to whether every partial is locked and complete.
      */
     private Uni<Boolean> lockCompletePartials(List<String> partialIds, List<String> locked) {
-        Uni<Boolean> chain = Uni.createFrom().item(true);
-        for (String partialId : partialIds) {
-            chain = chain.chain(stillReady -> {
-                if (!stillReady) {
-                    return Uni.createFrom().item(false);
-                }
-                return uploadStore.acquireLock(partialId).chain(gotLock -> {
-                    if (!gotLock) {
-                        return Uni.createFrom().item(false);
-                    }
-                    locked.add(partialId);
-                    return uploadStore.findUploadInfo(partialId).map(partial -> partial.isPresent()
-                            && partial.get().getOffset() == partial.get().getEntityLength());
-                });
-            });
-        }
-        return chain;
+        return Multi.createFrom().iterable(partialIds)
+                .onItem().transformToUniAndConcatenate(partialId -> lockIfComplete(partialId, locked))
+                .select().first(Boolean::booleanValue)
+                .collect().with(Collectors.counting())
+                .map(ready -> ready == partialIds.size());
     }
 
-    /** Discards every id in turn, clearing its progress entry; the caller holds their locks. */
+    private Uni<Boolean> lockIfComplete(String partialId, List<String> locked) {
+        return uploadStore.acquireLock(partialId).chain(gotLock -> {
+            if (!gotLock) {
+                return Uni.createFrom().item(false);
+            }
+            locked.add(partialId);
+            return uploadStore.findUploadInfo(partialId).map(partial -> partial.isPresent()
+                    && partial.get().getOffset() == partial.get().getEntityLength());
+        });
+    }
+
+    /**
+     * Discards every id in turn, clearing its progress entry; the caller holds their locks. The
+     * merge has succeeded by now, so a partial that cannot be removed is left to the cleanup jobs.
+     */
     private Uni<Void> discardAll(List<String> ids) {
         return Multi.createFrom().iterable(ids)
                 .onItem().transformToUniAndConcatenate(id -> uploadStore.discardUpload(id)
+                        .onFailure().recoverWithItem(e -> {
+                            LOG.warnf(e, "Failed to remove partial upload %s after its concatenation", id);
+                            return false;
+                        })
                         .invoke(() -> events.uploadDiscarded(id)))
                 .collect().last()
                 .replaceWithVoid();

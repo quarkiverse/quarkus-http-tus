@@ -168,7 +168,7 @@ abstract class TusUploadTestBase {
     void testInvalidUploadId() {
         given()
                 .header("Tus-Resumable", "1.0.0")
-                .when().head("/tus/not-a-uuid")
+                .when().head("/tus/not$an$id")
                 .then()
                 .statusCode(400);
     }
@@ -358,8 +358,8 @@ abstract class TusUploadTestBase {
     }
 
     @Test
-    void testCreationWithUploadOnDeferredIgnoresBody() {
-        byte[] data = "should be ignored".getBytes();
+    void testCreationWithUploadOnDeferredStoresTheBody() {
+        byte[] data = "first chunk".getBytes();
 
         Response response = given()
                 .header("Tus-Resumable", "1.0.0")
@@ -372,15 +372,14 @@ abstract class TusUploadTestBase {
                 .statusCode(201)
                 .extract().header("Location");
 
-        assertNull(response.header("Upload-Offset"),
-                "Upload-Offset should be absent for deferred with body");
+        assertEquals(String.valueOf(data.length), response.header("Upload-Offset"));
 
         given()
                 .header("Tus-Resumable", "1.0.0")
                 .when().head(location)
                 .then()
                 .statusCode(200)
-                .header("Upload-Offset", "0")
+                .header("Upload-Offset", String.valueOf(data.length))
                 .header("Upload-Defer-Length", "1");
     }
 
@@ -619,5 +618,44 @@ abstract class TusUploadTestBase {
                 .when().patch(location)
                 .then()
                 .statusCode(204);
+    }
+
+    @Test
+    void testCreationWithUploadRejectsAWrongChecksum() {
+        given()
+                .header("Tus-Resumable", "1.0.0")
+                .header("Upload-Length", "5")
+                .header("Upload-Checksum", "sha1 " + Base64.getEncoder().encodeToString(new byte[20]))
+                .contentType("application/offset+octet-stream")
+                .body("hello".getBytes())
+                .when().post("/tus")
+                .then()
+                .statusCode(460);
+    }
+
+    @Test
+    void testCreationWithUploadRejectsAMalformedChecksum() {
+        given()
+                .header("Tus-Resumable", "1.0.0")
+                .header("Upload-Length", "5")
+                .header("Upload-Checksum", "sha1")
+                .contentType("application/offset+octet-stream")
+                .body("hello".getBytes())
+                .when().post("/tus")
+                .then()
+                .statusCode(400);
+    }
+
+    @Test
+    void testFinalConcatenationReportsItsExpiry() {
+        String partial = createPartialUpload(2);
+        uploadData(partial, "ab".getBytes(), 0);
+        given()
+                .header("Tus-Resumable", "1.0.0")
+                .header("Upload-Concat", "final;" + partial)
+                .when().post("/tus")
+                .then()
+                .statusCode(201)
+                .header("Upload-Expires", notNullValue());
     }
 }

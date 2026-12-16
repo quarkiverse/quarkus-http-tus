@@ -50,10 +50,14 @@ public class InMemoryUploadStore extends BufferingUploadStore {
 
     @Override
     public Uni<String> createUpload(UploadInfo info) {
-        String id = UUID.randomUUID().toString();
+        String id = newId();
         uploads.put(id, info);
         dataStore.put(id, new byte[0]);
         return Uni.createFrom().item(id);
+    }
+
+    protected String newId() {
+        return UUID.randomUUID().toString();
     }
 
     @Override

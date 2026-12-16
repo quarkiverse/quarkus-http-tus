@@ -1,5 +1,7 @@
 package io.quarkiverse.httptus.it;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -30,6 +32,12 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     /** When set, a failure of the body stream is wrapped in {@code UploadStoreException}, as an SDK might. */
     public final AtomicBoolean wrapStreamFailures = new AtomicBoolean();
 
+    /** How long {@link #concatenate} takes, as it does for large uploads. */
+    public volatile Duration concatenateDelay = Duration.ZERO;
+    /** When set, ids are not UUIDs, as with a store that uses its database keys. */
+    public final AtomicBoolean plainIds = new AtomicBoolean();
+    private final AtomicInteger idCounter = new AtomicInteger();
+
     public final AtomicInteger abortCalls = new AtomicInteger();
     public final AtomicBoolean appendRanOnEventLoop = new AtomicBoolean();
     public volatile String lastCreatedId;
@@ -38,6 +46,8 @@ public class FaultyUploadStore extends InMemoryUploadStore {
 
     public void reset() {
         callingThreads.clear();
+        concatenateDelay = Duration.ZERO;
+        plainIds.set(false);
         throwSyncFromStage.set(false);
         reportStaleOffsetAs.set(-1);
         wrapStreamFailures.set(false);
@@ -49,6 +59,20 @@ public class FaultyUploadStore extends InMemoryUploadStore {
     public Uni<String> createUpload(io.quarkiverse.httptus.spi.UploadInfo info) {
         callingThreads.put("createUpload", Thread.currentThread().getName());
         return super.createUpload(info).invoke(id -> lastCreatedId = id);
+    }
+
+    @Override
+    protected String newId() {
+        return plainIds.get() ? "upload_" + idCounter.incrementAndGet() : super.newId();
+    }
+
+    @Override
+    public Uni<Void> concatenate(String finalId, List<String> sourceIds) {
+        if (concatenateDelay.isZero()) {
+            return super.concatenate(finalId, sourceIds);
+        }
+        return Uni.createFrom().voidItem().onItem().delayIt().by(concatenateDelay)
+                .chain(() -> super.concatenate(finalId, sourceIds));
     }
 
     @Override

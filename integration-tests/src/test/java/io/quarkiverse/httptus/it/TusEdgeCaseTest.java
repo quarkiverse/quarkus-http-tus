@@ -50,6 +50,9 @@ class TusEdgeCaseTest {
     io.vertx.mutiny.core.Vertx vertx;
 
     @Inject
+    io.quarkiverse.httptus.runtime.UploadConcatenator concatenator;
+
+    @Inject
     TusRuntimeConfig tusRuntimeConfig;
 
     @BeforeEach
@@ -1005,5 +1008,82 @@ class TusEdgeCaseTest {
 
     private String extractId(String location) {
         return location.substring(location.lastIndexOf('/') + 1);
+    }
+
+    /** RFC 9110 wants two digits for the day; the JDK's RFC 1123 formatter prints one. */
+    @Test
+    void uploadExpiresUsesTheHttpDateFormat() {
+        UploadInfo info = new UploadInfo();
+        info.setEntityLength(10L);
+        info.setExpiresAt(java.time.Instant.parse("2099-01-03T04:05:06Z"));
+        String id = Stores.create(uploadStore, info);
+        try {
+            given().header("Tus-Resumable", "1.0.0").when().head("/tus/" + id).then()
+                    .statusCode(200)
+                    .header("Upload-Expires", "Sat, 03 Jan 2099 04:05:06 GMT");
+        } finally {
+            Stores.discard(uploadStore, id);
+        }
+    }
+
+    /** A pending final has no activity of its own; its partials show whether it is still wanted. */
+    @Test
+    void staleCleanupKeepsAPendingFinalWhileItsPartialsExist() {
+        java.time.Instant longAgo = java.time.Instant.now().minus(Duration.ofDays(1));
+        UploadInfo partial = new UploadInfo();
+        partial.setEntityLength(10L);
+        partial.setPartial(true);
+        partial.setLastActivity(java.time.Instant.now());
+        String partialId = Stores.create(uploadStore, partial);
+        UploadInfo fin = new UploadInfo();
+        fin.setEntityLength(10L);
+        fin.setFinalConcat(true);
+        fin.setPartialIds(List.of(partialId));
+        fin.setLastActivity(longAgo);
+        String finalId = Stores.create(uploadStore, fin);
+        try {
+            Stores.await(uploadStore.cleanupStaleUploads(Duration.ofHours(6)));
+            assertTrue(Stores.find(uploadStore, finalId).isPresent(), "removed while a partial was still uploading");
+
+            Stores.discard(uploadStore, partialId);
+            Stores.await(uploadStore.cleanupStaleUploads(Duration.ofHours(6)));
+            assertTrue(Stores.find(uploadStore, finalId).isEmpty(), "kept although it can never be merged");
+        } finally {
+            Stores.discard(uploadStore, partialId);
+            Stores.discard(uploadStore, finalId);
+        }
+    }
+
+    /** Taking one lock per partial must not add to the stack for each of them. */
+    @Test
+    void concatenatingTheMaximumNumberOfPartialsDoesNotOverflowTheStack() throws Exception {
+        List<String> partialIds = new java.util.ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            UploadInfo partial = new UploadInfo();
+            partial.setEntityLength(0L);
+            partial.setPartial(true);
+            partialIds.add(Stores.create(uploadStore, partial));
+        }
+        UploadInfo fin = new UploadInfo();
+        fin.setEntityLength(0L);
+        fin.setFinalConcat(true);
+        fin.setPartialIds(partialIds);
+        String finalId = Stores.create(uploadStore, fin);
+        java.util.concurrent.CompletableFuture<Boolean> result = new java.util.concurrent.CompletableFuture<>();
+        try {
+            // A small stack makes the result independent of how far the JIT has got.
+            new Thread(null, () -> {
+                try {
+                    concatenator.finalizeIfReady(finalId, fin).subscribe().with(result::complete,
+                            result::completeExceptionally);
+                } catch (Throwable t) {
+                    result.completeExceptionally(t);
+                }
+            }, "small-stack", 256 * 1024).start();
+            assertTrue(result.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            partialIds.forEach(id -> Stores.discard(uploadStore, id));
+            Stores.discard(uploadStore, finalId);
+        }
     }
 }

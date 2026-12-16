@@ -58,17 +58,8 @@ public class TusSseResource {
         if (!buildTimeConfig.sseEnabled()) {
             throw new NotFoundException();
         }
-        if (!TusUtils.isValidUuid(uploadId)) {
-            try {
-                eventSink.send(sse.newEventBuilder()
-                        .name("error")
-                        .data("{\"error\": \"Invalid upload ID format\"}")
-                        .build());
-                eventSink.close();
-            } catch (Exception e) {
-                LOG.debugf("Error sending error event: %s", e.getMessage());
-            }
-            return Uni.createFrom().voidItem();
+        if (!TusUtils.isValidUploadId(uploadId)) {
+            throw new NotFoundException();
         }
 
         String currentUserId = authorizer.currentUserId(securityContext);
@@ -85,12 +76,12 @@ public class TusSseResource {
                     if (info == null || authorizer.isDenied(info, currentUserId)) {
                         throw new NotFoundException();
                     }
-                    openStream(uploadId, eventSink);
+                    openStream(uploadId, info, eventSink);
                 })
                 .replaceWithVoid();
     }
 
-    private void openStream(String uploadId, SseEventSink eventSink) {
+    private void openStream(String uploadId, UploadInfo info, SseEventSink eventSink) {
         LOG.infof("SSE connection opened for upload: %s", uploadId);
 
         sseService.registerForUpload(uploadId, eventSink);
@@ -103,6 +94,11 @@ public class TusSseResource {
         } catch (Exception e) {
             LOG.debugf("Error sending initial SSE event for upload %s: %s", uploadId, e.getMessage());
             sseService.unregisterUpload(uploadId);
+            return;
+        }
+        // The completion event has already been sent, so nothing else would end this stream.
+        if (!info.isFinalConcat() && info.getOffset() == info.getEntityLength()) {
+            sseService.uploadAlreadyComplete(uploadId, info.getEntityLength());
         }
     }
 }

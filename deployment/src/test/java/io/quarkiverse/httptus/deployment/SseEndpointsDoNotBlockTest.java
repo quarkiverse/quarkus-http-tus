@@ -1,7 +1,6 @@
 package io.quarkiverse.httptus.deployment;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
@@ -90,14 +89,12 @@ public class SseEndpointsDoNotBlockTest {
     }
 
     @Test
-    public void malformedIdGetsAnErrorEventAndTheStreamEnds() throws Exception {
-        HttpResponse<InputStream> response = open(events, "not-a-uuid");
-        try (BufferedReader body = reader(response)) {
-            assertEquals(200, response.statusCode());
-            assertEquals("event:error", body.readLine());
-            assertEquals("data:{\"error\": \"Invalid upload ID format\"}", body.readLine());
-            assertEquals("", body.readLine());
-            assertNull(body.readLine());
+    public void malformedIdIsNotFound() throws Exception {
+        for (URI endpoint : List.of(events, progress)) {
+            HttpResponse<InputStream> response = open(endpoint, "not$an$id");
+            try (InputStream body = response.body()) {
+                assertEquals(404, response.statusCode(), endpoint.getPath());
+            }
         }
     }
 

@@ -1,8 +1,10 @@
 package io.quarkiverse.httptus.event;
 
+import java.util.List;
+
 public record TusConcatenationCompletedEvent(
         String finalUploadId,
-        String[] partialUploadIds,
+        List<String> partialUploadIds,
         long totalSize,
         String metadata,
         String uploaderId) {

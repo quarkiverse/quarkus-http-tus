@@ -249,4 +249,53 @@ class TusLockTimeoutTest {
         }
         assertNotNull(ref.get(), "the store never subscribed to the body");
     }
+
+    /**
+     * The stalled holder may stay stalled until its connection times out, half an hour later. Its
+     * stage is ended when the lock is taken from it, so that its request pays the release it owes;
+     * until it did, the lock survived every release of the next holder, and each further chunk
+     * had to wait for the timeout again.
+     */
+    @Test
+    void aStalledHolderDoesNotBlockTheRequestsAfterTheNextHolder() throws Exception {
+        String id = newUpload();
+        AtomicReference<MultiEmitter<? super Buffer>> stalled = new AtomicReference<>();
+        assertTrue(Stores.lock(uploadStore, id), "A takes the lock");
+        try {
+            CompletableFuture<?> aRequest = uploadStore
+                    .stageChunk(id, 0, Multi.createFrom().<Buffer> emitter(e -> stalled.set(e)), -1)
+                    .eventually(() -> uploadStore.releaseLock(id))
+                    .subscribeAsCompletionStage();
+            awaitEmitter(stalled);
+            Thread.sleep(1_300);
+
+            assertTrue(Stores.lock(uploadStore, id), "B reclaims the lock");
+            assertThrows(ExecutionException.class, () -> aRequest.get(5, TimeUnit.SECONDS));
+            assertFalse(Stores.lock(uploadStore, id), "A's release freed B's lock");
+            Stores.unlock(uploadStore, id); // B
+
+            assertTrue(Stores.lock(uploadStore, id), "C must not wait for another timeout");
+        } finally {
+            Stores.unlock(uploadStore, id);
+            Stores.discard(uploadStore, id);
+        }
+    }
+
+    /** Re-reading the directory must leave an upload alone while a request is writing to it. */
+    @Test
+    void reloadDoesNotTouchAnUploadInUse() throws Exception {
+        String id = newUpload();
+        assertTrue(Stores.lock(uploadStore, id));
+        try {
+            long staged = Stores.await(uploadStore.stageChunk(id, 0,
+                    Multi.createFrom().item(Buffer.buffer(new byte[20])), 20));
+            ((io.quarkiverse.httptus.runtime.store.LocalFileUploadStore) io.quarkus.arc.ClientProxy.unwrap(uploadStore))
+                    .reloadPersistedUploads();
+            Stores.await(uploadStore.commitChunk(id, 0, staged));
+            assertEquals(20, Files.size(Path.of(uploadDir, id)), "the staged bytes were cut off");
+        } finally {
+            Stores.unlock(uploadStore, id);
+            Stores.discard(uploadStore, id);
+        }
+    }
 }

@@ -223,4 +223,53 @@ class TusSseLifecycleTest {
             events.disconnect();
         }
     }
+
+    @Test
+    void eventsStreamReportsTermination() throws Exception {
+        String location = createUpload(10);
+        HttpURLConnection conn = open("/tus/events", extractId(location));
+        try {
+            CompletableFuture<String> drained = drain(conn);
+            Thread.sleep(300);
+            given().header("Tus-Resumable", "1.0.0").when().delete(location).then().statusCode(204);
+            String received = closed(drained, "events");
+            assertTrue(received.contains("event:terminated"), received);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    @Test
+    void eventsStreamReportsAFinishedConcatenation() throws Exception {
+        String partial = createPartialUpload(3);
+        String merged = given().header("Tus-Resumable", "1.0.0").header("Upload-Concat", "final;" + partial)
+                .when().post("/tus").then().statusCode(201).extract().header("Location");
+        HttpURLConnection conn = open("/tus/events", extractId(merged));
+        try {
+            CompletableFuture<String> drained = drain(conn);
+            Thread.sleep(300);
+            uploadData(partial, new byte[3], 0);
+            given().header("Tus-Resumable", "1.0.0").when().head(merged).then().statusCode(200);
+            String received = closed(drained, "events");
+            assertTrue(received.contains("event:complete"), received);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    @Test
+    void streamsOfAFinishedUploadSayCompleteAndClose() throws Exception {
+        String location = createUpload(3);
+        uploadData(location, new byte[3], 0);
+        for (String path : new String[] { "/tus/events", "/tus/progress" }) {
+            HttpURLConnection conn = open(path, extractId(location));
+            try {
+                String received = closed(drain(conn), path);
+                assertTrue(received.contains("/tus/events".equals(path) ? "event:complete" : "\"percentage\": 100"),
+                        received);
+            } finally {
+                conn.disconnect();
+            }
+        }
+    }
 }
