@@ -18,7 +18,7 @@ Fired when a new upload is created via POST.
 
 | `uploadId`
 | `String`
-| UUID of the created upload
+| ID of the created upload
 
 | `totalSize`
 | `long`
@@ -35,6 +35,10 @@ Fired when a new upload is created via POST.
 | `metadata`
 | `String`
 | Raw `Upload-Metadata` header value (Base64-encoded key-value pairs), or null
+
+| `uploaderId`
+| `String`
+| Authenticated user ID who created the upload, or null
 |===
 
 === TusChunkReceivedEvent
@@ -47,7 +51,7 @@ Fired after each successful PATCH writes a chunk of data.
 
 | `uploadId`
 | `String`
-| UUID of the upload
+| ID of the upload
 
 | `chunkSize`
 | `long`
@@ -59,14 +63,14 @@ Fired after each successful PATCH writes a chunk of data.
 
 | `totalSize`
 | `long`
-| Declared total upload size in bytes
+| Declared total upload size in bytes (-1 while it is deferred)
 |===
 
 === TusUploadCompletedEvent
 
 Fired when an upload is fully received (offset equals total size).
 
-Fired at most once per upload. The event is latched on the upload's state and the latch is persisted, so re-sending a PATCH at the final offset — or restarting the application — does not fire it again. Observers that move files, insert rows, call webhooks or bill for an upload can rely on this.
+Fired at most once per upload. It fires when the write that reaches the total size is stored. A PATCH that the client sends again at the final offset adds nothing, so it does not fire the event again, and neither does a restart. If the application stops between that write and the event, the event is lost: an application that must not miss an upload also has to look for completed uploads at startup.
 
 [cols="1,1,2"]
 |===
@@ -74,11 +78,15 @@ Fired at most once per upload. The event is latched on the upload's state and th
 
 | `uploadId`
 | `String`
-| UUID of the completed upload
+| ID of the completed upload
 
 | `totalSize`
 | `long`
 | Total upload size in bytes
+
+| `partial`
+| `boolean`
+| Whether this is a partial upload. Its bytes become part of a final upload later, which has its own event: `TusConcatenationCompletedEvent`
 
 | `metadata`
 | `String`
@@ -99,7 +107,7 @@ Fired when an upload is deleted via DELETE. A DELETE of an upload that does not 
 
 | `uploadId`
 | `String`
-| UUID of the terminated upload
+| ID of the terminated upload
 |===
 
 === TusConcatenationCompletedEvent
@@ -112,11 +120,11 @@ Fired when a final concatenation merges partial uploads.
 
 | `finalUploadId`
 | `String`
-| UUID of the merged final upload
+| ID of the merged final upload
 
 | `partialUploadIds`
-| `String[]`
-| UUIDs of the partial uploads that were merged
+| `List<String>`
+| IDs of the partial uploads that were merged
 
 | `totalSize`
 | `long`
@@ -133,7 +141,12 @@ Fired when a final concatenation merges partial uploads.
 
 == Observing Events
 
-NOTE: Events are fired synchronously by default. A synchronous observer blocks the HTTP response until it returns. Keep observer logic fast, or use `@ObservesAsync` for long-running processing (see below). The chunk and completion events fire while the request still holds the upload's lock. A synchronous observer that runs longer than `quarkus.http-tus.lock-timeout` can lose that lock. Another request, for example a DELETE, can then take it over.
+[IMPORTANT]
+====
+An observer cannot change the outcome of a request. The event fires after the bytes are stored, or removed. If an observer throws an exception, the extension logs it and answers the client as usual. CDI does not call the observers that remain after the one that failed.
+====
+
+NOTE: Events are fired synchronously by default. A synchronous observer blocks the HTTP response until it returns. Keep observer logic fast, and move long work to another thread (see below). The chunk and completion events fire while the request still holds the upload's lock. A synchronous observer that runs longer than `quarkus.http-tus.lock-timeout` can lose that lock. Another request, for example a DELETE, can then take it over.
 
 Use standard CDI `@Observes` to handle events:
 
@@ -160,23 +173,33 @@ public class UploadProcessor {
 
 === Asynchronous Observation
 
-For long-running processing, use `@ObservesAsync` to avoid blocking the HTTP response:
+The extension fires its events synchronously, so an `@ObservesAsync` method does not receive them. For long work, fire an event of your own asynchronously from a short synchronous observer:
 
 [source,java]
 ----
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.event.ObservesAsync;
+import jakarta.inject.Inject;
 
 @ApplicationScoped
 public class AsyncUploadProcessor {
 
-    void onCompleted(@ObservesAsync TusUploadCompletedEvent event) {
-        // This runs in a separate thread, doesn't block the HTTP response
+    public record UploadReady(String uploadId) {
+    }
+
+    @Inject
+    Event<UploadReady> uploadReady;
+
+    void onCompleted(@Observes TusUploadCompletedEvent event) {
+        uploadReady.fireAsync(new UploadReady(event.uploadId()));
+    }
+
+    void process(@ObservesAsync UploadReady event) {
+        // This runs in a separate thread and does not block the HTTP response
         thumbnailService.generate(event.uploadId());
     }
 }
 ----
-
-NOTE: When using `@ObservesAsync`, the event must be fired with `event.fireAsync()`. The extension fires events synchronously by default. To use async observation, you can create a synchronous observer that re-fires the event asynchronously.
 
 == Parsing Upload Metadata
 

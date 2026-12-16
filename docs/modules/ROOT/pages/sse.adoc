@@ -34,9 +34,10 @@ Opens a persistent SSE connection for the given upload, carrying its lifecycle:
 * `connected` — sent immediately on subscribe
 * `progress` — one per chunk written, with `bytesUploaded`, `totalBytes` and `chunkSize`
 * `complete` — the upload finished; a final `progress` at 100% precedes it
-* `terminated` — the upload was deleted
+* `terminated` — the client deleted the upload
 
 The server closes the stream after `complete` or `terminated`, which also releases the subscription -- unless the upload was held open (see <<held-open-streams>>).
+A client that subscribes when the upload is already complete gets `complete` at once. A final upload of a concatenation gets `complete` when the server has joined its parts.
 For a progress bar alone, prefer the progress stream below.
 
 .Client-side JavaScript
@@ -97,13 +98,13 @@ A subscriber that connects mid-upload receives the current state at once. The st
 | Sent immediately when the SSE connection is established
 
 | `progress`
-| Sent after each chunk is written; includes bytes uploaded, total bytes, and percentage
+| Sent after each chunk is written; includes bytes uploaded, total bytes and the size of the chunk
 
 | `complete`
 | Sent when the upload reaches 100%; the SSE connection closes after this event
 
-| `error`
-| Sent if an error occurs during the upload
+| `terminated`
+| Sent when the client deletes the upload; the SSE connection closes after this event
 |===
 
 == Custom Events

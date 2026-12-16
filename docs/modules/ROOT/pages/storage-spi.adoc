@@ -90,13 +90,13 @@ The framework holds the upload's lock around the whole sequence, computes the di
 * The lock is held for the whole of `stageChunk`, i.e. for as long as the client takes to send the chunk. A store that expires abandoned locks must treat a lock as live while bytes are flowing (the bundled store refreshes it on every buffer) and give it a timeout longer than any pause a healthy client may make mid-chunk -- see `quarkus.http-tus.lock-timeout`.
 * The extension creates the store at application startup, on the main thread. Check your configuration and load your records in `@PostConstruct`: a failure there stops the application from starting.
 * Every method is subscribed to on a Vert.x event loop: do not block in any of them. Use your backend's asynchronous client, or push blocking work onto a worker (`vertx.executeBlocking(...)`, `uni.runSubscriptionOn(Infrastructure.getDefaultWorkerPool())`). Records that live in memory just return `Uni.createFrom().item(...)`; records that live in a database or another service can be a round trip, so a store needs no local index. (`BufferingUploadStore` runs your `appendBytes` on a worker for exactly this reason.)
-* `createUpload` returns an **id**. It is the last segment of the `Location` the extension builds; it must not contain `/`.
+* `createUpload` returns an **id**. It is the last segment of the `Location` the extension builds, so it consists of at most 255 letters, digits and `-`, `_`, `.`, `~`, and starts with a letter, a digit, `-` or `_`. It does not have to be a UUID. Clients can ask for any ID of that form, so `findUploadInfo` returns empty for one that your store would never create.
 
-Every one of these rules is an assertion in the contract test below.
+The contract test below checks these rules, except what cannot be seen from outside: that no method blocks, that a lock stays live while bytes are flowing, and that locks are shared between nodes.
 
 == Implementing a Custom Backend
 
-Provide a CDI bean implementing `UploadStore`. `LocalFileUploadStore` is a `@DefaultBean`, so a plain `@ApplicationScoped` implementation replaces it by merely existing -- no `@Alternative` or `@Priority` is needed for a production replacement, though both still work as before. For test-only stores that must not replace the bundled one in every test, annotate the bean `@Alternative` (without `@Priority`) and enable it per test via `QuarkusTestProfile.getEnabledAlternatives()` (see xref:testing.adoc[Testing]).
+Provide a CDI bean implementing `UploadStore`. `LocalFileUploadStore` is a CDI `@Reserve`, so a plain `@ApplicationScoped` implementation replaces it by merely existing -- no `@Alternative` or `@Priority` is needed for a production replacement, though both still work as before. For test-only stores that must not replace the bundled one in every test, annotate the bean `@Alternative` (without `@Priority`) and enable it per test via `QuarkusTestProfile.getEnabledAlternatives()` (see xref:testing.adoc[Testing]).
 
 === The easy way: `BufferingUploadStore`
 
@@ -114,7 +114,7 @@ public class MyStore extends BufferingUploadStore {
     @Override public Uni<String> createUpload(UploadInfo info) { String id = UUID.randomUUID().toString(); records.put(id, info); return Uni.createFrom().item(id); }
     @Override public Uni<Void> updateUploadInfo(String id, UploadInfo info) { records.computeIfPresent(id, (k, v) -> info); return Uni.createFrom().voidItem(); }
 
-    @Override protected void appendBytes(String id, long offset, byte[] data) { /* append to your storage; runs on a worker */ }
+    @Override protected void appendBytes(String id, long offset, byte[] data) { /* write at offset, over whatever is there; runs on a worker */ }
     @Override public Uni<Void> concatenate(String finalId, List<String> sourceIds) { /* join, then mark finalId complete */ }
 
     @Override public Uni<Boolean> discardUpload(String id) { /* remove bytes + record; the caller holds the lock */ }
@@ -128,7 +128,7 @@ The in-memory store used by the extension's own test suite is exactly this, in a
 
 === The streaming way: an S3 sketch
 
-A complete, working version of this sketch — `S3UploadStore` in the extension's `integration-tests` module — runs the SPI contract test and a 400 MB upload against MinIO (set `TUS_S3_ENDPOINT`). It cuts the body into 5 MB multipart parts as the bytes arrive and keeps only the sub-part tail between commits, so a 400 MB chunk goes through a 512 MB JVM holding one part at a time. It is a sample to copy, not a published artifact: the extension ships no vendor SDK.
+A complete, working version of this sketch — `S3UploadStore` in the extension's `integration-tests` module — runs the SPI contract test and a 400 MB upload against an S3 server (set `TUS_S3_ENDPOINT`). It cuts the body into 5 MB multipart parts as the bytes arrive and keeps only the sub-part tail between commits, so a 400 MB chunk goes through a 512 MB JVM holding one part at a time. It is a sample to copy, not a published artifact: the extension ships no vendor SDK.
 
 
 [source,java]
@@ -140,20 +140,23 @@ public class S3UploadStore implements UploadStore {
 
     @Override
     public Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength) {
-        UploadInfo info = findUploadInfo(id).orElse(null);
-        if (info == null) {   // failures are failures of the Uni, never synchronous throws
-            return Uni.createFrom().failure(new UploadNotFoundException(id));
-        }
-        if (offset != info.getOffset()) {
-            return Uni.createFrom().failure(new OffsetMismatchException("stale offset", info.getOffset()));
-        }
-        // S3 needs a content length per part; expectedLength is -1 for chunked bodies, in
-        // which case a real store would fall back to buffering that one chunk.
-        AsyncRequestBody body = AsyncRequestBody.fromPublisher(
-                AdaptersToFlow.publisher(data.map(b -> java.nio.ByteBuffer.wrap(b.getBytes()))));
-        return Uni.createFrom().completionStage(s3.uploadPart(uploadPartRequest(id, offset, expectedLength), body))
-                .invoke(resp -> rememberPendingEtag(id, offset, resp.eTag()))
-                .replaceWith(expectedLength);
+        return findUploadInfo(id).chain(found -> {
+            UploadInfo info = found.orElse(null);
+            if (info == null) {   // failures are failures of the Uni, never synchronous throws
+                return Uni.createFrom().failure(new UploadNotFoundException(id));
+            }
+            if (offset != info.getOffset()) {
+                return Uni.createFrom().failure(new OffsetMismatchException("stale offset", info.getOffset()));
+            }
+            // S3 needs a content length per part; expectedLength is -1 for chunked bodies, in
+            // which case a real store would fall back to buffering that one chunk.
+            AsyncRequestBody body = AsyncRequestBody.fromPublisher(
+                    AdaptersToReactiveStreams.publisher(data.map(b -> java.nio.ByteBuffer.wrap(b.getBytes()))));
+            return Uni.createFrom()
+                    .completionStage(() -> s3.uploadPart(uploadPartRequest(id, offset, expectedLength), body))
+                    .invoke(resp -> rememberPendingEtag(id, offset, resp.eTag()))
+                    .replaceWith(expectedLength);
+        });
     }
 
     @Override
@@ -196,11 +199,16 @@ If neither design suits, do not advertise `checksum`: a store that cannot honour
 
 == Verifying your store: the contract test
 
-The `io.quarkiverse.httptus:quarkus-http-tus-tck` artifact contains `AbstractUploadStoreContractTest`, an abstract JUnit 5 class that checks a store against every rule above. Add it to your test classpath and extend it:
+The `io.quarkiverse.httptus:quarkus-http-tus-tck` artifact contains `AbstractUploadStoreContractTest`, an abstract JUnit class that checks a store against the rules above. Add it to your test classpath and extend it:
 
-[source,groovy,subs="attributes+"]
+[source,xml,subs="attributes+"]
 ----
-testImplementation 'io.quarkiverse.httptus:quarkus-http-tus-tck:{project-version}'
+<dependency>
+    <groupId>io.quarkiverse.httptus</groupId>
+    <artifactId>quarkus-http-tus-tck</artifactId>
+    <version>{project-version}</version>
+    <scope>test</scope>
+</dependency>
 ----
 
 [source,java]
@@ -225,7 +233,7 @@ class MyStoreContractTest extends AbstractUploadStoreContractTest {
 }
 ----
 
-Twenty-one assertions run: record round-trips, stage-does-not-advance, commit-advances-exactly, abort-leaves-nothing, stale-offset rejection, unknown-id behaviour, multi-buffer, zero-length and failing-stream stages, concatenation, discard under the caller's lock, lock exclusivity and expiry cleanup. Both bundled stores pass it, and a store that passes it will behave correctly under the extension.
+The tests cover record round-trips, the form of the IDs, stage-does-not-advance, commit-advances-exactly, abort-leaves-nothing, stale-offset rejection, unknown-id behaviour, multi-buffer, zero-length and failing-stream stages, concatenation and its retry, discard under the caller's lock, lock exclusivity, and expiry cleanup that leaves locked uploads alone. The local file store and the S3 sample pass it. Override `timeout()` if your backend needs more than 10 seconds for one call.
 
 == Default Local File Store
 
@@ -243,6 +251,6 @@ Configure the storage directory:
 quarkus.http-tus.store.local.upload-dir=/var/data/uploads
 ----
 
-The directory is created automatically at startup if it does not exist.
+The directory is created automatically at startup if it does not exist. Only one application can use it at a time: records and locks are in memory, so two would overwrite each other's chunks. The store locks the directory, and a second process that is configured with it fails to start.
 
 NOTE: The default local store is designed for single-node deployments. For clustered environments, implement a custom `UploadStore` with distributed locking (e.g., database-backed or Redis-backed).
