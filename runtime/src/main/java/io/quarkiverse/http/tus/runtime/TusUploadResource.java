@@ -28,6 +28,8 @@ import io.quarkiverse.http.tus.TusMetadata;
 import io.quarkiverse.http.tus.runtime.config.TusRuntimeConfig;
 import io.quarkiverse.http.tus.spi.OffsetMismatchException;
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
+import io.quarkiverse.http.tus.spi.UploadLockLostException;
 import io.quarkiverse.http.tus.spi.UploadNotFoundException;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.smallrye.mutiny.Multi;
@@ -325,17 +327,18 @@ public class TusUploadResource {
                     .entity("Body exceeds declared Upload-Length").build());
         }
 
-        return uploadStore.acquireLock(uploadId).chain(locked -> {
-            if (!locked) {
+        return uploadStore.acquireLock(uploadId).chain(acquired -> {
+            if (acquired.isEmpty()) {
                 return Uni.createFrom().item(tus(423).entity("Upload is currently being processed").build());
             }
-            return writer.write(uploadId, info, 0, routingContext, checksum.expected(), checksum.digest(), contentLength,
+            UploadLock lock = acquired.get();
+            return writer.write(lock, info, 0, routingContext, checksum.expected(), checksum.digest(), contentLength,
                     stream)
                     .onItem().transform(newOffset -> createdResponse(location, expires, isDeferredLength, newOffset))
                     .onFailure(ChunkLimitExceededException.class)
                     .recoverWithItem(e -> tus(REQUEST_ENTITY_TOO_LARGE).entity(e.getMessage()).build())
                     .plug(u -> recoverWriteFailures(u, uploadId))
-                    .eventually(() -> uploadStore.releaseLock(uploadId))
+                    .eventually(() -> uploadStore.releaseLock(lock))
                     // The client gets an error and no Location, so it will create again rather
                     // than resume: leaving the upload behind only makes work for the cleanup jobs.
                     .call(response -> response.getStatus() == CREATED.getStatusCode()
@@ -551,8 +554,8 @@ public class TusUploadResource {
                 return Uni.createFrom().item(tus(BAD_REQUEST).entity(checksum.error()).build());
             }
 
-            return detached(uploadStore.acquireLock(uploadID).chain(locked -> {
-                if (!locked) {
+            return detached(uploadStore.acquireLock(uploadID).chain(acquired -> {
+                if (acquired.isEmpty()) {
                     return Uni.createFrom().item(tus(423).entity("Upload is currently being processed").build());
                 }
                 // From here the lock is held for the whole of the locked section — the checks
@@ -562,9 +565,10 @@ public class TusUploadResource {
                 // and a cancelled pipeline would skip the release. Validating the offset outside
                 // the lock allowed two requests to both pass validation and then write in turn,
                 // the second silently overwriting the first.
-                return patchUnderLockValidated(uploadID, offset, contentLength, uploadLength,
+                UploadLock lock = acquired.get();
+                return patchUnderLockValidated(lock, offset, contentLength, uploadLength,
                         checksum.expected(), checksum.digest(), routingContext, stream)
-                        .eventually(() -> uploadStore.releaseLock(uploadID));
+                        .eventually(() -> uploadStore.releaseLock(lock));
             }));
         });
     }
@@ -574,10 +578,11 @@ public class TusUploadResource {
      * deferred length becoming known, the offset — and then the write. The caller holds the
      * lock and releases it when the returned pipeline terminates; nothing in here does.
      */
-    private Uni<Response> patchUnderLockValidated(String uploadID, long uploadOffset, Long contentLength,
+    private Uni<Response> patchUnderLockValidated(UploadLock lock, long uploadOffset, Long contentLength,
             Long uploadLength, ChecksumInfo checksumInfo,
             MessageDigest digest, RoutingContext routingContext,
             AtomicReference<ChunkStream> stream) {
+        String uploadID = lock.uploadId();
         return uploadStore.findUploadInfo(uploadID).chain(lockedInfoOpt -> {
             if (lockedInfoOpt.isEmpty()) {
                 return Uni.createFrom().item(tus(NOT_FOUND).build());
@@ -627,10 +632,11 @@ public class TusUploadResource {
                         tus(REQUEST_ENTITY_TOO_LARGE).entity("Upload exceeds maximum allowed size").build());
             }
 
-            Uni<UploadInfo> current = declaresLength ? declareLength(uploadID, info, uploadLength)
+            Uni<UploadInfo> current = declaresLength ? declareLength(lock, info, uploadLength)
                     : Uni.createFrom().item(info);
-            return current.chain(record -> patchUnderLock(uploadID, record, uploadOffset, routingContext,
-                    checksumInfo, digest, contentLength, stream));
+            return current.chain(record -> patchUnderLock(lock, record, uploadOffset, routingContext,
+                    checksumInfo, digest, contentLength, stream))
+                    .plug(u -> recoverWriteFailures(u, uploadID));
         });
     }
 
@@ -638,12 +644,13 @@ public class TusUploadResource {
      * Stores the length of an upload whose length was deferred, and resolves to the new record. The
      * change is made on a copy, so that a store which fails to persist it keeps the old one.
      */
-    private Uni<UploadInfo> declareLength(String uploadID, UploadInfo info, long uploadLength) {
+    private Uni<UploadInfo> declareLength(UploadLock lock, UploadInfo info, long uploadLength) {
+        String uploadID = lock.uploadId();
         UploadInfo declared = UploadInfo.fromJson(info.toJson());
         declared.setEntityLength(uploadLength);
         declared.setDeferredLength(false);
         declared.setLastActivity(Instant.now());
-        return uploadStore.updateUploadInfo(uploadID, declared)
+        return uploadStore.updateUploadInfo(lock, declared)
                 // Observers are application code and must not run on the event loop the store
                 // may have answered on.
                 .emitOn(Infrastructure.getDefaultWorkerPool())
@@ -666,17 +673,18 @@ public class TusUploadResource {
      * Writes the body and builds the response. The caller holds the upload's lock for the
      * whole of the returned pipeline and releases it afterwards.
      */
-    private Uni<Response> patchUnderLock(String uploadID, UploadInfo info, long uploadOffset,
+    private Uni<Response> patchUnderLock(UploadLock lock, UploadInfo info, long uploadOffset,
             RoutingContext routingContext, ChecksumInfo checksumInfo,
             MessageDigest digest, Long contentLength,
             AtomicReference<ChunkStream> stream) {
+        String uploadID = lock.uploadId();
         final String expires = expiresHeader(info);
         final long entityLength = info.getEntityLength();
 
         // Some clients poll with an empty PATCH; the store never sees a chunk it could not write.
         Uni<Long> write = contentLength != null && contentLength == 0
                 ? writer.writeNothing(uploadID, uploadOffset, entityLength)
-                : writer.write(uploadID, info, uploadOffset, routingContext, checksumInfo, digest,
+                : writer.write(lock, info, uploadOffset, routingContext, checksumInfo, digest,
                         contentLength, stream);
 
         return write
@@ -687,8 +695,7 @@ public class TusUploadResource {
                         builder.header("Upload-Expires", expires);
                     }
                     return builder.build();
-                })
-                .plug(u -> recoverWriteFailures(u, uploadID));
+                });
     }
 
     /**
@@ -712,6 +719,10 @@ public class TusUploadResource {
                     return tus(CONFLICT)
                             .header("Upload-Offset", String.valueOf(expected))
                             .entity("Upload offset mismatch").build();
+                })
+                .onFailure(UploadLockLostException.class).recoverWithItem(e -> {
+                    LOG.warnf("Upload %s: another request took the lock over, this chunk is discarded", uploadID);
+                    return tus(423).entity("Upload is currently being processed").build();
                 })
                 .onFailure(ChecksumMismatch.class).recoverWithItem(e -> {
                     LOG.warnf("Checksum mismatch for upload %s", uploadID);
@@ -829,12 +840,13 @@ public class TusUploadResource {
 
     /** @param terminated whether the client asked for it, which is announced before the streams close */
     private Uni<Discard> discard(String uploadId, boolean terminated) {
-        return uploadStore.acquireLock(uploadId).chain(locked -> {
-            if (!locked) {
+        return uploadStore.acquireLock(uploadId).chain(acquired -> {
+            if (acquired.isEmpty()) {
                 return Uni.createFrom().item(Discard.LOCKED);
             }
-            return uploadStore.discardUpload(uploadId)
-                    .eventually(() -> uploadStore.releaseLock(uploadId))
+            UploadLock lock = acquired.get();
+            return uploadStore.discardUpload(lock)
+                    .eventually(() -> uploadStore.releaseLock(lock))
                     .emitOn(Infrastructure.getDefaultWorkerPool())
                     .invoke(removed -> {
                         if (removed && terminated) {
@@ -842,7 +854,8 @@ public class TusUploadResource {
                         }
                         events.uploadDiscarded(uploadId);
                     })
-                    .map(removed -> removed ? Discard.REMOVED : Discard.ABSENT);
+                    .map(removed -> removed ? Discard.REMOVED : Discard.ABSENT)
+                    .onFailure(UploadLockLostException.class).recoverWithItem(Discard.LOCKED);
         });
     }
 

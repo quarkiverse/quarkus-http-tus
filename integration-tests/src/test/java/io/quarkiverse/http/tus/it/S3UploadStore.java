@@ -17,6 +17,8 @@ import org.jboss.logging.Logger;
 
 import io.quarkiverse.http.tus.spi.OffsetMismatchException;
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
+import io.quarkiverse.http.tus.spi.UploadLockLostException;
 import io.quarkiverse.http.tus.spi.UploadNotFoundException;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.quarkiverse.http.tus.spi.UploadStoreException;
@@ -61,7 +63,7 @@ public class S3UploadStore implements UploadStore {
 
     private final Map<String, UploadInfo> records = new ConcurrentHashMap<>();
     private final Map<String, Multipart> multiparts = new ConcurrentHashMap<>();
-    private final Set<String> locks = ConcurrentHashMap.newKeySet();
+    private final Map<String, UploadLock> locks = new ConcurrentHashMap<>();
 
     /** Observability for the tests: how many parts went to S3, and the most bytes ever held. */
     public final AtomicLong partsUploaded = new AtomicLong();
@@ -150,21 +152,29 @@ public class S3UploadStore implements UploadStore {
     }
 
     @Override
-    public Uni<Void> updateUploadInfo(String id, UploadInfo info) {
-        if (records.containsKey(id)) {
-            records.put(id, info);
+    public Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info) {
+        if (!records.containsKey(lock.uploadId())) {
+            return Uni.createFrom().voidItem();
         }
+        if (!isHeld(lock)) {
+            return Uni.createFrom().failure(new UploadLockLostException(lock));
+        }
+        records.put(lock.uploadId(), info);
         return Uni.createFrom().voidItem();
     }
 
     // ---- staged writes ----
 
     @Override
-    public Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength) {
+    public Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength) {
+        String id = lock.uploadId();
         UploadInfo info = records.get(id);
         Multipart mp = multiparts.get(id);
         if (info == null || mp == null) {
             return Uni.createFrom().failure(new UploadNotFoundException(id));
+        }
+        if (!isHeld(lock)) {
+            return Uni.createFrom().failure(new UploadLockLostException(lock));
         }
         if (offset != info.getOffset()) {
             return Uni.createFrom().failure(new OffsetMismatchException(
@@ -228,11 +238,15 @@ public class S3UploadStore implements UploadStore {
     }
 
     @Override
-    public Uni<Void> commitChunk(String id, long offset, long bytesStaged) {
+    public Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged) {
+        String id = lock.uploadId();
         UploadInfo info = records.get(id);
         Multipart mp = multiparts.get(id);
         if (info == null || mp == null) {
             return Uni.createFrom().failure(new UploadNotFoundException(id));
+        }
+        if (!isHeld(lock)) {
+            return Uni.createFrom().failure(new UploadLockLostException(lock));
         }
         if (mp.stagedParts != null) {
             mp.committedParts.addAll(mp.stagedParts);
@@ -268,9 +282,9 @@ public class S3UploadStore implements UploadStore {
     }
 
     @Override
-    public Uni<Void> abortChunk(String id, long offset) {
-        Multipart mp = multiparts.get(id);
-        if (mp != null) {
+    public Uni<Void> abortChunk(UploadLock lock, long offset) {
+        Multipart mp = multiparts.get(lock.uploadId());
+        if (mp != null && isHeld(lock)) {
             // Parts uploaded while staging are simply not listed at completion; S3 drops them.
             mp.stagedParts = null;
             mp.stagedTail = null;
@@ -281,7 +295,9 @@ public class S3UploadStore implements UploadStore {
     // ---- concatenation ----
 
     @Override
-    public Uni<Void> concatenate(String finalId, List<String> sourceIds) {
+    public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) {
+        String finalId = finalLock.uploadId();
+        List<String> sourceIds = sourceLocks.stream().map(UploadLock::uploadId).toList();
         UploadInfo finalInfo = records.get(finalId);
         Multipart mp = multiparts.get(finalId);
         if (finalInfo == null || mp == null) {
@@ -292,6 +308,9 @@ public class S3UploadStore implements UploadStore {
             if (source == null || !source.complete) {
                 return Uni.createFrom().failure(new UploadNotFoundException(sourceId));
             }
+        }
+        if (!isHeld(finalLock)) {
+            return Uni.createFrom().failure(new UploadLockLostException(finalLock));
         }
         // Sources are streamed out of S3 and back in through the same part pump. UploadPartCopy
         // would avoid the round trip but shares S3's 5 MB rule for non-final parts, so small
@@ -331,7 +350,14 @@ public class S3UploadStore implements UploadStore {
     // ---- discard, locks, cleanup ----
 
     @Override
-    public Uni<Boolean> discardUpload(String id) {
+    public Uni<Boolean> discardUpload(UploadLock lock) {
+        String id = lock.uploadId();
+        if (!records.containsKey(id)) {
+            return Uni.createFrom().item(false);
+        }
+        if (!isHeld(lock)) {
+            return Uni.createFrom().failure(new UploadLockLostException(lock));
+        }
         UploadInfo removed = records.remove(id);
         Multipart mp = multiparts.remove(id);
         Uni<Void> cleaned = Uni.createFrom().voidItem();
@@ -354,14 +380,19 @@ public class S3UploadStore implements UploadStore {
     }
 
     @Override
-    public Uni<Boolean> acquireLock(String id) {
-        return Uni.createFrom().item(locks.add(id));
+    public Uni<Optional<UploadLock>> acquireLock(String id) {
+        UploadLock lock = UploadLock.create(id);
+        return Uni.createFrom().item(locks.putIfAbsent(id, lock) == null ? Optional.of(lock) : Optional.empty());
     }
 
     @Override
-    public Uni<Void> releaseLock(String id) {
-        locks.remove(id);
+    public Uni<Void> releaseLock(UploadLock lock) {
+        locks.remove(lock.uploadId(), lock);
         return Uni.createFrom().voidItem();
+    }
+
+    private boolean isHeld(UploadLock lock) {
+        return lock.equals(locks.get(lock.uploadId()));
     }
 
     @Override
@@ -378,14 +409,12 @@ public class S3UploadStore implements UploadStore {
         Uni<Void> chain = Uni.createFrom().voidItem();
         for (String id : expired) {
             chain = chain.chain(() -> {
-                if (!locks.add(id)) {
+                UploadLock lock = UploadLock.create(id);
+                if (locks.putIfAbsent(id, lock) != null) {
                     return Uni.createFrom().voidItem();
                 }
-                return discardUpload(id)
-                        .eventually(() -> {
-                            locks.remove(id);
-                            return Uni.createFrom().voidItem();
-                        })
+                return discardUpload(lock)
+                        .eventually(() -> releaseLock(lock))
                         .invoke(removed -> {
                             if (removed) {
                                 cleaned.add(id);

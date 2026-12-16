@@ -9,11 +9,14 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
 
 import io.quarkiverse.http.tus.spi.OffsetMismatchException;
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
+import io.quarkiverse.http.tus.spi.UploadLockLostException;
 import io.quarkiverse.http.tus.spi.UploadNotFoundException;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.smallrye.mutiny.Multi;
@@ -98,10 +101,10 @@ public abstract class AbstractUploadStoreContractTest {
      * instead of returning a failed {@code Uni}. The framework tolerates a synchronous throw, but
      * it is not the contract: a failure must be a failure of the returned {@code Uni}.
      */
-    protected long stage(String id, long offset, Multi<Buffer> data, long expectedLength) {
+    protected long stage(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength) {
         Uni<Long> staged;
         try {
-            staged = store().stageChunk(id, offset, data, expectedLength);
+            staged = store().stageChunk(lock, offset, data, expectedLength);
         } catch (RuntimeException e) {
             throw new AssertionError("stageChunk must return a failed Uni, not throw synchronously: " + e, e);
         }
@@ -123,20 +126,35 @@ public abstract class AbstractUploadStoreContractTest {
         return await(store().createUpload(info));
     }
 
-    protected void update(String id, UploadInfo info) {
-        await(store().updateUploadInfo(id, info));
+    /** The upload's lock; fails the test if it is taken. */
+    protected UploadLock lock(String id) {
+        return tryLock(id).orElseThrow(() -> new AssertionError("the lock of " + id + " must be free"));
     }
 
-    protected boolean discard(String id) {
-        return await(store().discardUpload(id));
-    }
-
-    protected boolean lock(String id) {
+    protected Optional<UploadLock> tryLock(String id) {
         return await(store().acquireLock(id));
     }
 
-    protected void unlock(String id) {
-        await(store().releaseLock(id));
+    protected void unlock(UploadLock lock) {
+        await(store().releaseLock(lock));
+    }
+
+    /** Runs {@code work} under the upload's lock, as the extension does. */
+    protected <T> T locked(String id, Function<UploadLock, T> work) {
+        UploadLock lock = lock(id);
+        try {
+            return work.apply(lock);
+        } finally {
+            unlock(lock);
+        }
+    }
+
+    protected void update(String id, UploadInfo info) {
+        locked(id, lock -> await(store().updateUploadInfo(lock, info)));
+    }
+
+    protected boolean discard(String id) {
+        return locked(id, lock -> await(store().discardUpload(lock)));
     }
 
     protected List<String> cleanupExpired() {
@@ -149,14 +167,11 @@ public abstract class AbstractUploadStoreContractTest {
 
     /** Stage + commit under the lock, as the extension does. Returns the new offset. */
     protected long write(String id, long offset, String content) {
-        assertTrue(lock(id), "lock must be free");
-        try {
-            long staged = stage(id, offset, bytes(content), content.length());
-            await(store().commitChunk(id, offset, staged));
+        return locked(id, lock -> {
+            long staged = stage(lock, offset, bytes(content), content.length());
+            await(store().commitChunk(lock, offset, staged));
             return offset + staged;
-        } finally {
-            unlock(id);
-        }
+        });
     }
 
     protected void assertContent(String id, String expected) {
@@ -214,9 +229,9 @@ public abstract class AbstractUploadStoreContractTest {
 
     @Test
     public void updateUploadInfoOnUnknownIdIsANoOp() {
-        String id = UUID.randomUUID().toString();
-        update(id, record(10));
-        assertTrue(find(id).isEmpty(), "updateUploadInfo must not create records");
+        UploadLock lock = UploadLock.create(UUID.randomUUID().toString());
+        await(store().updateUploadInfo(lock, record(10)));
+        assertTrue(find(lock.uploadId()).isEmpty(), "updateUploadInfo must not create records");
     }
 
     // ---- staged writes ----
@@ -224,17 +239,17 @@ public abstract class AbstractUploadStoreContractTest {
     @Test
     public void stageDoesNotAdvanceOffsetUntilCommit() {
         String id = create(10);
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            long staged = await(store().stageChunk(id, 0, bytes("hello"), 5));
+            long staged = await(store().stageChunk(lock, 0, bytes("hello"), 5));
             assertEquals(5, staged);
             assertEquals(0, info(id).getOffset(), "offset must not move on stage");
 
-            await(store().commitChunk(id, 0, staged));
+            await(store().commitChunk(lock, 0, staged));
             assertEquals(5, info(id).getOffset(), "commit advances by the staged count");
             assertNotNull(info(id).getLastActivity());
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertContent(id, "hello");
     }
@@ -252,13 +267,13 @@ public abstract class AbstractUploadStoreContractTest {
     @Test
     public void multiBufferStageSumsTheBuffers() {
         String id = create(9);
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            long staged = await(store().stageChunk(id, 0, bytes("abc", "def", "ghi"), 9));
+            long staged = await(store().stageChunk(lock, 0, bytes("abc", "def", "ghi"), 9));
             assertEquals(9, staged);
-            await(store().commitChunk(id, 0, staged));
+            await(store().commitChunk(lock, 0, staged));
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertEquals(9, info(id).getOffset());
         assertContent(id, "abcdefghi");
@@ -269,14 +284,14 @@ public abstract class AbstractUploadStoreContractTest {
         String id = create(10);
         write(id, 0, "ab");
 
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            long staged = await(store().stageChunk(id, 2, bytes("XXXX"), 4));
+            long staged = await(store().stageChunk(lock, 2, bytes("XXXX"), 4));
             assertEquals(4, staged);
-            await(store().abortChunk(id, 2));
+            await(store().abortChunk(lock, 2));
             assertEquals(2, info(id).getOffset(), "abort must leave the offset where it was");
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertContent(id, "ab");
 
@@ -290,12 +305,12 @@ public abstract class AbstractUploadStoreContractTest {
     public void abortWithoutStageIsANoOp() {
         String id = create(10);
         write(id, 0, "abc");
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            await(store().abortChunk(id, 3));
-            await(store().abortChunk(id, 3));
+            await(store().abortChunk(lock, 3));
+            await(store().abortChunk(lock, 3));
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertEquals(3, info(id).getOffset());
         assertContent(id, "abc");
@@ -306,18 +321,18 @@ public abstract class AbstractUploadStoreContractTest {
         String id = create(10);
         write(id, 0, "abc");
 
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
             OffsetMismatchException e = assertThrows(OffsetMismatchException.class,
-                    () -> stage(id, 0, bytes("ZZ"), 2));
+                    () -> stage(lock, 0, bytes("ZZ"), 2));
             assertEquals(3, e.getExpectedOffset(), "the exception must carry the real offset");
             assertEquals(3, info(id).getOffset());
             assertContent(id, "abc");
 
             assertThrows(OffsetMismatchException.class,
-                    () -> stage(id, 7, bytes("ZZ"), 2), "an offset past the end is stale too");
+                    () -> stage(lock, 7, bytes("ZZ"), 2), "an offset past the end is stale too");
         } finally {
-            unlock(id);
+            unlock(lock);
         }
     }
 
@@ -333,13 +348,13 @@ public abstract class AbstractUploadStoreContractTest {
         IllegalStateException boom = new IllegalStateException("stream cut");
         Multi<Buffer> failing = Multi.createBy().concatenating().streams(bytes("de"), Multi.createFrom().failure(boom));
 
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            Throwable seen = assertThrows(Throwable.class, () -> stage(id, 3, failing, -1));
+            Throwable seen = assertThrows(Throwable.class, () -> stage(lock, 3, failing, -1));
             assertSame(boom, seen, "the stream's failure must be propagated unwrapped");
-            await(store().abortChunk(id, 3));
+            await(store().abortChunk(lock, 3));
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertEquals(3, info(id).getOffset());
         assertContent(id, "abc");
@@ -349,20 +364,20 @@ public abstract class AbstractUploadStoreContractTest {
     @Test
     public void stageOnUnknownUploadFails() {
         assertThrows(UploadNotFoundException.class,
-                () -> stage(UUID.randomUUID().toString(), 0, bytes("x"), 1));
+                () -> stage(UploadLock.create(UUID.randomUUID().toString()), 0, bytes("x"), 1));
     }
 
     @Test
     public void zeroLengthStageIsAbortedAndLeavesOffsetAlone() {
         String id = create(10);
         write(id, 0, "abc");
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            long staged = await(store().stageChunk(id, 3, Multi.createFrom().empty(), 0));
+            long staged = await(store().stageChunk(lock, 3, Multi.createFrom().empty(), 0));
             assertEquals(0, staged);
-            await(store().abortChunk(id, 3));
+            await(store().abortChunk(lock, 3));
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertEquals(3, info(id).getOffset());
         assertContent(id, "abc");
@@ -371,13 +386,13 @@ public abstract class AbstractUploadStoreContractTest {
     @Test
     public void unknownExpectedLengthIsAccepted() {
         String id = create(10);
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            long staged = await(store().stageChunk(id, 0, bytes("hello"), -1));
+            long staged = await(store().stageChunk(lock, 0, bytes("hello"), -1));
             assertEquals(5, staged);
-            await(store().commitChunk(id, 0, staged));
+            await(store().commitChunk(lock, 0, staged));
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertEquals(5, info(id).getOffset());
     }
@@ -399,15 +414,15 @@ public abstract class AbstractUploadStoreContractTest {
         assertEquals(0, info(finalId).getOffset());
         assertTrue(info(finalId).isFinalConcat());
 
-        assertTrue(lock(finalId));
-        assertTrue(lock(a));
-        assertTrue(lock(b));
+        UploadLock finalLock = lock(finalId);
+        UploadLock lockA = lock(a);
+        UploadLock lockB = lock(b);
         try {
-            await(store().concatenate(finalId, List.of(a, b)));
+            await(store().concatenate(finalLock, List.of(lockA, lockB)));
         } finally {
-            unlock(b);
-            unlock(a);
-            unlock(finalId);
+            unlock(lockB);
+            unlock(lockA);
+            unlock(finalLock);
         }
 
         UploadInfo done = info(finalId);
@@ -427,8 +442,8 @@ public abstract class AbstractUploadStoreContractTest {
     public void concatenateOnUnknownFinalFails() {
         String a = create(1);
         write(a, 0, "x");
-        assertThrows(UploadNotFoundException.class,
-                () -> await(store().concatenate(UUID.randomUUID().toString(), List.of(a))));
+        locked(a, lock -> assertThrows(UploadNotFoundException.class, () -> await(
+                store().concatenate(UploadLock.create(UUID.randomUUID().toString()), List.of(lock)))));
     }
 
     @Test
@@ -442,20 +457,21 @@ public abstract class AbstractUploadStoreContractTest {
         finalRecord.setPartialIds(List.of(a, b));
         String finalId = createRecord(finalRecord);
 
-        assertTrue(lock(finalId));
-        assertTrue(lock(a));
-        assertTrue(lock(b));
+        UploadLock finalLock = lock(finalId);
+        UploadLock lockA = lock(a);
+        UploadLock lockB = lock(b);
         try {
             assertThrows(UploadNotFoundException.class,
-                    () -> await(store().concatenate(finalId, List.of(a, UUID.randomUUID().toString()))));
+                    () -> await(store().concatenate(finalLock,
+                            List.of(lockA, UploadLock.create(UUID.randomUUID().toString())))));
             assertTrue(info(finalId).isFinalConcat(), "a failed join must leave the final upload pending");
             assertEquals(0, info(finalId).getOffset());
 
-            await(store().concatenate(finalId, List.of(a, b)));
+            await(store().concatenate(finalLock, List.of(lockA, lockB)));
         } finally {
-            unlock(b);
-            unlock(a);
-            unlock(finalId);
+            unlock(lockB);
+            unlock(lockA);
+            unlock(finalLock);
         }
         assertEquals(11, info(finalId).getOffset());
         assertContent(finalId, "hello world");
@@ -471,7 +487,7 @@ public abstract class AbstractUploadStoreContractTest {
         assertTrue(find(id).isEmpty());
         assertTrue(readBytes(id).isEmpty() || readBytes(id).get().length == 0, "bytes must be gone");
         assertFalse(discard(id), "discarding again reports nothing removed");
-        assertFalse(discard(UUID.randomUUID().toString()));
+        assertFalse(await(store().discardUpload(UploadLock.create(UUID.randomUUID().toString()))));
     }
 
     /**
@@ -484,37 +500,92 @@ public abstract class AbstractUploadStoreContractTest {
     public void discardWhileTheCallerHoldsTheLockRemovesTheUpload() {
         String id = create(3);
         write(id, 0, "abc");
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
-            assertTrue(discard(id), "discard under the caller's own lock must succeed");
+            assertTrue(await(store().discardUpload(lock)), "discard under the caller's own lock must succeed");
             assertTrue(find(id).isEmpty());
             assertTrue(readBytes(id).isEmpty() || readBytes(id).get().length == 0, "bytes must be gone");
         } finally {
-            unlock(id);
+            unlock(lock);
         }
     }
 
     @Test
     public void lockIsExclusiveAndReleasable() {
         String id = create(3);
-        assertTrue(lock(id));
-        assertFalse(lock(id), "second acquisition must fail while held");
-        unlock(id);
-        assertTrue(lock(id), "acquirable again after release");
-        unlock(id);
-        unlock(id); // releasing an unheld lock is harmless
+        UploadLock first = lock(id);
+        assertEquals(id, first.uploadId());
+        assertTrue(tryLock(id).isEmpty(), "second acquisition must fail while held");
+        unlock(first);
+        UploadLock second = lock(id);
+        assertNotEquals(first, second, "every acquisition needs a token of its own");
+        unlock(second);
+        unlock(second); // releasing a lock that is not held is harmless
+    }
+
+    /**
+     * A request that lost its lock does not know it yet. Its release must not let a third request in
+     * next to the one that holds the lock now.
+     */
+    @Test
+    public void lateReleaseDoesNotFreeTheLockOfTheNextHolder() {
+        String id = create(3);
+        UploadLock first = lock(id);
+        unlock(first);
+        UploadLock second = lock(id);
+        try {
+            unlock(first);
+            assertTrue(tryLock(id).isEmpty(), "the release of an old lock freed the current one");
+        } finally {
+            unlock(second);
+        }
+    }
+
+    /** ... and neither may anything else that it still does reach the upload. */
+    @Test
+    public void nothingChangesWithALockThatWasLost() {
+        String id = create(6);
+        UploadLock lost = lock(id);
+        assertEquals(3, stage(lost, 0, bytes("abc"), 3));
+        await(store().abortChunk(lost, 0));
+        unlock(lost);
+
+        UploadLock current = lock(id);
+        try {
+            long staged = stage(current, 0, bytes("xyz"), 3);
+            assertThrows(UploadLockLostException.class, () -> await(store().updateUploadInfo(lost, record(99))));
+            assertThrows(UploadLockLostException.class, () -> await(store().discardUpload(lost)));
+            // A store may refuse the stage, or keep the bytes apart and refuse only the commit.
+            try {
+                stage(lost, 0, bytes("abc"), 3);
+            } catch (UploadLockLostException expected) {
+                // refused at once
+            }
+            assertThrows(UploadLockLostException.class, () -> await(store().commitChunk(lost, 0, 3)));
+            // A store may refuse this one or ignore it.
+            await(store().abortChunk(lost, 0).onFailure(UploadLockLostException.class).recoverWithNull());
+
+            await(store().commitChunk(current, 0, staged));
+        } finally {
+            unlock(current);
+        }
+        assertEquals(3, info(id).getOffset());
+        assertEquals(6, info(id).getEntityLength());
+        assertEquals(6, write(id, 3, "123"));
+        assertContent(id, "xyz123");
     }
 
     @Test
     public void onlyOneOfSeveralConcurrentRequestsGetsTheLock() {
         String id = create(3);
-        List<Boolean> acquired = await(Multi.createFrom().range(0, 16)
+        List<Optional<UploadLock>> acquired = await(Multi.createFrom().range(0, 16)
                 .onItem().transformToUni(i -> Uni.createFrom().deferred(() -> store().acquireLock(id))
                         .runSubscriptionOn(Infrastructure.getDefaultWorkerPool()))
                 .merge(16)
                 .collect().asList());
-        unlock(id);
-        assertEquals(1, acquired.stream().filter(Boolean::booleanValue).count());
+        List<UploadLock> holders = acquired.stream().flatMap(Optional::stream).toList();
+        holders.forEach(this::unlock);
+        assertEquals(1, holders.size());
     }
 
     // ---- expiry ----
@@ -525,12 +596,12 @@ public abstract class AbstractUploadStoreContractTest {
         expired.setExpiresAt(Instant.now().minus(1, ChronoUnit.HOURS));
         String id = createRecord(expired);
 
-        assertTrue(lock(id));
+        UploadLock lock = lock(id);
         try {
             assertFalse(cleanupExpired().contains(id), "an upload that is being written to must survive");
             assertTrue(find(id).isPresent());
         } finally {
-            unlock(id);
+            unlock(lock);
         }
         assertTrue(cleanupExpired().contains(id), "and be removed once it is released");
     }

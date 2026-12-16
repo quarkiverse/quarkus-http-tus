@@ -12,6 +12,8 @@ import org.jboss.logging.Logger;
 import io.quarkiverse.http.tus.runtime.config.TusRuntimeConfig;
 import io.quarkiverse.http.tus.spi.OffsetMismatchException;
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
+import io.quarkiverse.http.tus.spi.UploadLockLostException;
 import io.quarkiverse.http.tus.spi.UploadNotFoundException;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.smallrye.mutiny.Uni;
@@ -46,11 +48,13 @@ public class UploadWriter {
      * checksum matched or abort if it did not, then progress bookkeeping and events. Resolves to
      * the new offset. The caller holds the upload's lock and releases it afterwards; nothing here
      * does. Fails with {@link ChecksumMismatch}, {@link ChunkLimitExceededException},
-     * {@link OffsetMismatchException}, {@link UploadNotFoundException} or the store's failure.
+     * {@link OffsetMismatchException}, {@link UploadLockLostException},
+     * {@link UploadNotFoundException} or the store's failure.
      */
-    public Uni<Long> write(String uploadID, UploadInfo info, long offset, RoutingContext routingContext,
+    public Uni<Long> write(UploadLock lock, UploadInfo info, long offset, RoutingContext routingContext,
             ChecksumInfo checksumInfo, MessageDigest digest, Long contentLength,
             AtomicReference<ChunkStream> streamRef) {
+        final String uploadID = lock.uploadId();
         final long entityLength = info.getEntityLength();
         // While the length is deferred there is no Upload-Length to bound the stream against, but
         // the byte stream itself still has to be cut off somewhere -- quarkus.http-tus.max-size is that
@@ -73,7 +77,7 @@ public class UploadWriter {
 
         // deferred(): a store that throws from stageChunk instead of returning a failed Uni
         // still lands in the failure path below, where the lock is released and the error mapped.
-        return Uni.createFrom().deferred(() -> uploadStore.stageChunk(uploadID, offset, stream.multi(), expectedLength))
+        return Uni.createFrom().deferred(() -> uploadStore.stageChunk(lock, offset, stream.multi(), expectedLength))
                 // The limits are ours to enforce: whatever the store made of the cut-off stream —
                 // wrapped it, or even reported success — the answer is what we counted.
                 .onFailure().transform(e -> stream.limitExceeded() != null ? stream.limitExceeded() : e)
@@ -82,22 +86,25 @@ public class UploadWriter {
                         return Uni.createFrom().<Long> failure(stream.limitExceeded());
                     }
                     if (!stream.checksumMatches(checksumInfo)) {
-                        return uploadStore.abortChunk(uploadID, offset)
+                        return uploadStore.abortChunk(lock, offset)
                                 .onItem().transformToUni(v -> Uni.createFrom().<Long> failure(new ChecksumMismatch()));
                     }
                     if (staged == 0) {
                         // A length-less body that turned out empty: nothing to commit.
-                        return uploadStore.abortChunk(uploadID, offset).replaceWith(offset);
+                        return uploadStore.abortChunk(lock, offset).replaceWith(offset);
                     }
-                    return uploadStore.commitChunk(uploadID, offset, staged).replaceWith(offset + staged);
+                    return uploadStore.commitChunk(lock, offset, staged).replaceWith(offset + staged);
                 })
-                .onFailure(e -> !(e instanceof ChecksumMismatch) && !(e instanceof OffsetMismatchException)).call(e -> {
+                .onFailure(e -> !(e instanceof ChecksumMismatch) && !(e instanceof OffsetMismatchException)
+                        && !(e instanceof UploadLockLostException))
+                .call(e -> {
                     // A store that fails mid-stage may already have discarded its bytes; abort
                     // anyway so the offset is guaranteed to be where the client left it. An
                     // abort failure must not mask the original error. Not after a stale offset,
                     // though: nothing was staged, and abortChunk(offset) would tell the store to
-                    // roll the upload back below where it really is.
-                    return uploadStore.abortChunk(uploadID, offset)
+                    // roll the upload back below where it really is. Nor after a lost lock: what is
+                    // staged now is the next holder's.
+                    return uploadStore.abortChunk(lock, offset)
                             .onFailure().recoverWithItem(abortErr -> {
                                 LOG.warnf(abortErr, "Failed to abort staged chunk for upload %s", uploadID);
                                 return null;

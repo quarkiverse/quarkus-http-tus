@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import io.quarkiverse.http.tus.runtime.UploadExpirationScheduler;
+import io.quarkiverse.http.tus.spi.UploadLock;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 
@@ -255,7 +256,7 @@ class TusUploadTest extends TusUploadTestBase {
         String location = createUpload(100);
         String uploadId = extractId(location);
 
-        assertTrue(Stores.lock(uploadStore, uploadId), "Lock should be acquired");
+        UploadLock lock = Stores.lock(uploadStore, uploadId);
 
         try {
             given()
@@ -267,7 +268,7 @@ class TusUploadTest extends TusUploadTestBase {
                     .then()
                     .statusCode(423);
         } finally {
-            Stores.unlock(uploadStore, uploadId);
+            Stores.unlock(uploadStore, lock);
         }
     }
 
@@ -277,7 +278,7 @@ class TusUploadTest extends TusUploadTestBase {
         String location = createUpload(data.length);
         String uploadId = extractId(location);
 
-        assertTrue(Stores.lock(uploadStore, uploadId), "Lock should be acquired");
+        UploadLock lock = Stores.lock(uploadStore, uploadId);
 
         try {
             given()
@@ -289,7 +290,7 @@ class TusUploadTest extends TusUploadTestBase {
                     .then()
                     .statusCode(423);
         } finally {
-            Stores.unlock(uploadStore, uploadId);
+            Stores.unlock(uploadStore, lock);
         }
 
         // After releasing, a normal PATCH should succeed

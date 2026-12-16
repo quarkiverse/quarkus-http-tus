@@ -11,6 +11,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.http.tus.spi.UploadInfo;
+import io.quarkiverse.http.tus.spi.UploadLock;
+import io.quarkiverse.http.tus.spi.UploadLockLostException;
 import io.quarkiverse.http.tus.spi.UploadStore;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
@@ -44,11 +46,12 @@ public class UploadConcatenator {
         if (!finalInfo.isFinalConcat() || partialIds == null || partialIds.isEmpty()) {
             return Uni.createFrom().item(false);
         }
-        return uploadStore.acquireLock(finalId).chain(gotFinalLock -> {
-            if (!gotFinalLock) {
+        return uploadStore.acquireLock(finalId).chain(acquired -> {
+            if (acquired.isEmpty()) {
                 return Uni.createFrom().item(false);
             }
-            List<String> locked = new ArrayList<>();
+            UploadLock finalLock = acquired.get();
+            List<UploadLock> locked = new ArrayList<>();
             return lockCompletePartials(partialIds, locked)
                     // Re-read under the lock: a concurrent HEAD may already have finalized it.
                     .chain(ready -> ready ? uploadStore.findUploadInfo(finalId)
@@ -58,16 +61,18 @@ public class UploadConcatenator {
                             return Uni.createFrom().item(false);
                         }
                         UploadInfo info = currentOpt.get();
-                        return uploadStore.concatenate(finalId, partialIds)
+                        return uploadStore.concatenate(finalLock, locked)
                                 // The partials are discarded under the locks this request still
                                 // holds, so a second final over the same partials cannot slip in
                                 // between and find them half gone.
-                                .chain(() -> discardAll(partialIds))
+                                .chain(() -> discardAll(locked))
                                 .emitOn(Infrastructure.getDefaultWorkerPool())
                                 .invoke(() -> events.concatenationCompleted(finalId, partialIds, info))
                                 .replaceWith(true);
                     })
-                    .eventually(() -> releaseAll(locked).chain(() -> uploadStore.releaseLock(finalId)));
+                    // Another request holds one of the uploads now; this one changed nothing.
+                    .onFailure(UploadLockLostException.class).recoverWithItem(false)
+                    .eventually(() -> releaseAll(locked).chain(() -> uploadStore.releaseLock(finalLock)));
         });
     }
 
@@ -76,7 +81,7 @@ public class UploadConcatenator {
      * can release it, and stops at the first partial that is locked elsewhere, missing or
      * incomplete. Resolves to whether every partial is locked and complete.
      */
-    private Uni<Boolean> lockCompletePartials(List<String> partialIds, List<String> locked) {
+    private Uni<Boolean> lockCompletePartials(List<String> partialIds, List<UploadLock> locked) {
         return Multi.createFrom().iterable(partialIds)
                 .onItem().transformToUniAndConcatenate(partialId -> lockIfComplete(partialId, locked))
                 .select().first(Boolean::booleanValue)
@@ -84,35 +89,35 @@ public class UploadConcatenator {
                 .map(ready -> ready == partialIds.size());
     }
 
-    private Uni<Boolean> lockIfComplete(String partialId, List<String> locked) {
-        return uploadStore.acquireLock(partialId).chain(gotLock -> {
-            if (!gotLock) {
+    private Uni<Boolean> lockIfComplete(String partialId, List<UploadLock> locked) {
+        return uploadStore.acquireLock(partialId).chain(lock -> {
+            if (lock.isEmpty()) {
                 return Uni.createFrom().item(false);
             }
-            locked.add(partialId);
+            locked.add(lock.get());
             return uploadStore.findUploadInfo(partialId).map(partial -> partial.isPresent()
                     && partial.get().getOffset() == partial.get().getEntityLength());
         });
     }
 
     /**
-     * Discards every id in turn, clearing its progress entry; the caller holds their locks. The
-     * merge has succeeded by now, so a partial that cannot be removed is left to the cleanup jobs.
+     * Discards every upload in turn, clearing its progress entry. The merge has succeeded by now,
+     * so a partial that cannot be removed is left to the cleanup jobs.
      */
-    private Uni<Void> discardAll(List<String> ids) {
-        return Multi.createFrom().iterable(ids)
-                .onItem().transformToUniAndConcatenate(id -> uploadStore.discardUpload(id)
+    private Uni<Void> discardAll(List<UploadLock> locks) {
+        return Multi.createFrom().iterable(locks)
+                .onItem().transformToUniAndConcatenate(lock -> uploadStore.discardUpload(lock)
                         .onFailure().recoverWithItem(e -> {
-                            LOG.warnf(e, "Failed to remove partial upload %s after its concatenation", id);
+                            LOG.warnf(e, "Failed to remove partial upload %s after its concatenation", lock.uploadId());
                             return false;
                         })
-                        .invoke(() -> events.uploadDiscarded(id)))
+                        .invoke(() -> events.uploadDiscarded(lock.uploadId())))
                 .collect().last()
                 .replaceWithVoid();
     }
 
-    private Uni<Void> releaseAll(List<String> ids) {
-        return Multi.createFrom().iterable(List.copyOf(ids))
+    private Uni<Void> releaseAll(List<UploadLock> locks) {
+        return Multi.createFrom().iterable(List.copyOf(locks))
                 .onItem().transformToUniAndConcatenate(uploadStore::releaseLock)
                 .collect().last()
                 .replaceWithVoid();

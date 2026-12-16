@@ -33,9 +33,17 @@ import io.vertx.core.buffer.Buffer;
  * <li>{@link #commitChunk} makes them part of the upload and advances the offset, or
  * {@link #abortChunk} discards them and leaves the upload exactly as it was.</li>
  * </ol>
- * The framework holds the upload's lock ({@link #acquireLock}) around the whole sequence. It
- * never stages a chunk it knows to be empty; a length-less body that turns out to be empty is
- * staged as zero bytes and then aborted rather than committed.
+ * The framework holds the upload's lock ({@link #acquireLock}) around the whole sequence, and
+ * hands it to every method that changes an upload. It never stages a chunk it knows to be empty;
+ * a length-less body that turns out to be empty is staged as zero bytes and then aborted rather
+ * than committed.
+ *
+ * <h2>Locks</h2>
+ * A method that takes an {@link UploadLock} works on {@link UploadLock#uploadId()}. If the upload
+ * does not exist, that is the answer, whatever the lock. Otherwise the store compares the lock with
+ * the upload's current one, and if it is another it changes nothing and fails with
+ * {@link UploadLockLostException}. A store that shares its storage between nodes makes this check
+ * part of the write, for example as a condition on the token in the same statement.
  *
  * <h2>Threading</h2>
  * Every method returns a {@code Uni} (or takes a {@code Multi}) and may be subscribed to on a
@@ -75,14 +83,14 @@ public interface UploadStore {
     Uni<String> createUpload(UploadInfo info);
 
     /**
-     * Replaces the persisted record for {@code id}. The framework calls this after changing a
+     * Replaces the persisted record of the upload. The framework calls this after changing a
      * protocol attribute of the record it obtained from {@link #findUploadInfo} — today only a
      * deferred length becoming known. It is not used to advance the offset;
      * {@link #commitChunk} does that.
      * <p>
      * A no-op if the upload does not exist.
      */
-    Uni<Void> updateUploadInfo(String id, UploadInfo info);
+    Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info);
 
     /**
      * Streams a chunk into storage at {@code offset}.
@@ -107,10 +115,13 @@ public interface UploadStore {
      * @param expectedLength the declared chunk length in bytes, for backends that must know it up
      *        front (S3 needs a content length per part); {@code -1} if unknown
      * @return the number of bytes actually staged
-     * @throws UploadNotFoundException (as a failure) if {@code id} does not exist
+     * @throws UploadNotFoundException (as a failure) if the upload does not exist
      * @throws OffsetMismatchException (as a failure) if {@code offset} is not the upload's current offset
+     * @throws UploadLockLostException (as a failure) if {@code lock} is not the upload's current one, or
+     *         stops being it on the way. A store that keeps staged bytes apart for each lock may leave
+     *         this to {@link #commitChunk}.
      */
-    Uni<Long> stageChunk(String id, long offset, Multi<Buffer> data, long expectedLength);
+    Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength);
 
     /**
      * Makes the chunk staged at {@code offset} part of the upload: the offset becomes
@@ -118,20 +129,21 @@ public interface UploadStore {
      * The store must not decide anything else — whether the upload is now complete is the
      * framework's business.
      */
-    Uni<Void> commitChunk(String id, long offset, long bytesStaged);
+    Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged);
 
     /**
      * Discards whatever was staged at {@code offset}. Afterwards the upload's offset must equal
      * {@code offset} and no staged byte may be visible. Idempotent, and safe to call when nothing
-     * was staged or when staging itself failed.
+     * was staged or when staging itself failed. With a lock that was lost it must leave the upload
+     * alone, since what is staged there now belongs to the next holder.
      */
-    Uni<Void> abortChunk(String id, long offset);
+    Uni<Void> abortChunk(UploadLock lock, long offset);
 
     /**
-     * Fills the final upload {@code finalId} with the bytes of {@code sourceIds}, joined in
-     * order, and marks it complete.
+     * Fills the final upload of {@code finalLock} with the bytes of the uploads of
+     * {@code sourceLocks}, joined in order, and marks it complete.
      * <p>
-     * {@code finalId} was already created through {@link #createUpload} with
+     * The final upload was already created through {@link #createUpload} with
      * {@code isFinalConcat=true}; the framework has verified that every source exists, is
      * complete, and is owned by the requester, and that the total is within limits, and it
      * holds the locks. On success the store sets the final record's offset to its entity
@@ -144,19 +156,17 @@ public interface UploadStore {
      * @throws UploadStoreException (as a failure) if the join failed; the final upload should
      *         then still be safe to retry
      */
-    Uni<Void> concatenate(String finalId, List<String> sourceIds);
+    Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks);
 
     /**
      * Deletes an upload's bytes and record. The framework holds the upload's lock when it calls
      * this — DELETE takes it, and a finished concatenation discards its partials under the locks
-     * it already holds — so the store neither takes nor checks the lock here; whether anyone
-     * else may be writing has already been settled by the caller. A store's own cleanup
-     * ({@link #cleanupExpiredUploads} and the hooks below) must take the lock itself before
-     * deleting.
+     * it already holds. A store's own cleanup ({@link #cleanupExpiredUploads} and the hooks below)
+     * must take the lock itself before deleting.
      *
      * @return true if an upload was removed; false if it did not exist
      */
-    Uni<Boolean> discardUpload(String id);
+    Uni<Boolean> discardUpload(UploadLock lock);
 
     /**
      * Takes the upload's exclusive lock, which the framework holds across a chunk write and a
@@ -169,11 +179,16 @@ public interface UploadStore {
      * a lease-based lock would extend the lease), and its timeout must exceed the longest pause
      * a healthy client may make mid-chunk.
      *
-     * @return false if the lock is held by someone else
+     * @return the lock, with a token that no earlier lock on this upload had; empty if someone else
+     *         holds it
      */
-    Uni<Boolean> acquireLock(String id);
+    Uni<Optional<UploadLock>> acquireLock(String id);
 
-    Uni<Void> releaseLock(String id);
+    /**
+     * Gives the lock back. Does nothing, and does not fail, if {@code lock} is not the upload's
+     * current lock: it was released before, or taken over, and then it belongs to someone else.
+     */
+    Uni<Void> releaseLock(UploadLock lock);
 
     /**
      * Removes every upload whose {@link UploadInfo#getExpiresAt()} is in the past, skipping
