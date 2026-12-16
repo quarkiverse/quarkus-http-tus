@@ -1,6 +1,7 @@
 package io.quarkiverse.http.tus.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,7 +60,7 @@ class TusProtocolClientTest {
         assertEquals(Set.of("sha1", "md5"), caps.checksumAlgorithms());
         var sent = server.recorded().getFirst();
         assertEquals("OPTIONS", sent.method());
-        assertEquals("1.0.0", sent.headers().get("Tus-Resumable"));
+        assertNull(sent.headers().get("Tus-Resumable"), "the protocol exempts OPTIONS");
     }
 
     @Test
@@ -212,5 +213,54 @@ class TusProtocolClientTest {
         var failure = assertThrows(TusClientException.class,
                 () -> client.offset(server.url() + "/abc").await().atMost(TIMEOUT));
         assertEquals(exceptionSimpleName, failure.getClass().getSimpleName());
+    }
+
+    @Test
+    void offsetAccepts204AsWellAs200() {
+        server.enqueue(ScriptedTusServer.Canned.of(204, Map.of("Tus-Resumable", "1.0.0", "Upload-Offset", "17")));
+        assertEquals(17L, client.offset(server.url() + "/abc").await().atMost(TIMEOUT));
+    }
+
+    @Test
+    void requestsWithoutABodySaySo() {
+        server.enqueue(ScriptedTusServer.Canned.of(201, Map.of("Tus-Resumable", "1.0.0", "Location", "/tus/x")));
+        client.create(TusCreateOptions.builder().length(5).build()).await().atMost(TIMEOUT);
+        assertEquals("0", server.recorded().getFirst().headers().get("Content-Length"));
+    }
+
+    @Test
+    void anEmptyBodyIsAllowed() {
+        server.enqueue(ScriptedTusServer.Canned.of(201, Map.of("Tus-Resumable", "1.0.0", "Location", "/tus/x")));
+        client.create(TusCreateOptions.builder().length(5).body(Multi.createFrom().empty(), 0).build())
+                .await().atMost(TIMEOUT);
+        assertEquals(0, server.recorded().getFirst().body().length());
+    }
+
+    @Test
+    void sameOriginWorksWithHostNamesThatJavaDoesNotParse() {
+        assertTrue(TusProtocolClient.sameOrigin("http://my_server:8080/tus", "http://my_server:8080/tus/1"));
+        assertFalse(TusProtocolClient.sameOrigin("http://my_server:8080/tus", "http://other_server:8080/tus/1"));
+        assertFalse(TusProtocolClient.sameOrigin("http://my_server:8080/tus", "http://localhost:8080/tus/1"));
+    }
+
+    @Test
+    void aHeaderThatHttpDoesNotAllowFailsWithoutItsValueAndWithoutAConnection() {
+        client.close();
+        client = new TusProtocolClient(vertx, TusTarget.builder(server.url()).maxPoolSize(1)
+                .customizer((method, url, headers) -> {
+                    if (!"OPTIONS".equals(method)) {
+                        headers.set("Authorization", "Bearer secret\n");
+                    }
+                }).build());
+        for (int i = 0; i < 3; i++) {
+            TusClientException e = assertThrows(TusClientException.class,
+                    () -> client.offset(server.url() + "/abc").await().atMost(TIMEOUT));
+            assertTrue(e.getMessage().contains("Authorization"), e.getMessage());
+            for (Throwable t = e; t != null; t = t.getCause()) {
+                assertFalse(String.valueOf(t.getMessage()).contains("secret"), "the credential is in the message");
+            }
+        }
+        server.enqueue(ScriptedTusServer.Canned.of(204, Map.of("Tus-Version", "1.0.0")));
+        client.options().await().atMost(TIMEOUT); // the only connection of the pool is free
     }
 }

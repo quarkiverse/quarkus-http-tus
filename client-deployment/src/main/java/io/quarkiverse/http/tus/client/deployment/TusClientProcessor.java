@@ -1,14 +1,10 @@
 package io.quarkiverse.http.tus.client.deployment;
 
-import io.quarkiverse.http.tus.client.model.TusServerCapabilities;
-import io.quarkiverse.http.tus.client.model.TusUpload;
-import io.quarkiverse.http.tus.client.model.TusUploadProgress;
-import io.quarkiverse.http.tus.client.model.TusUploadResult;
 import io.quarkiverse.http.tus.client.runtime.TusClientProducer;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.deployment.annotations.BuildStep;
+import io.quarkus.deployment.builditem.ExtensionSslNativeSupportBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
-import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 
 class TusClientProcessor {
 
@@ -24,10 +20,9 @@ class TusClientProcessor {
         return AdditionalBeanBuildItem.unremovableOf(TusClientProducer.class);
     }
 
+    /** The client can upload to an https URL, also in a native executable. */
     @BuildStep
-    ReflectiveClassBuildItem reflectiveModelClasses() {
-        return ReflectiveClassBuildItem.builder(
-                TusUpload.class, TusServerCapabilities.class, TusUploadResult.class, TusUploadProgress.class)
-                .methods().fields().build();
+    ExtensionSslNativeSupportBuildItem sslInNative() {
+        return new ExtensionSslNativeSupportBuildItem(FEATURE);
     }
 }

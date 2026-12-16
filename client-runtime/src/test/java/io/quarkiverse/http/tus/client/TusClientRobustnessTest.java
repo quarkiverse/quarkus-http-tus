@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import io.quarkiverse.http.tus.client.ScriptedTusServer.Canned;
 import io.quarkiverse.http.tus.client.error.TusPayloadTooLargeException;
 import io.quarkiverse.http.tus.client.error.TusProtocolException;
+import io.quarkiverse.http.tus.client.error.TusServerErrorException;
 import io.quarkiverse.http.tus.client.model.TusUploadProgress;
 import io.quarkiverse.http.tus.client.source.UploadSource;
 import io.smallrye.mutiny.Multi;
@@ -416,5 +417,119 @@ class TusClientRobustnessTest {
                 Multi.createFrom().items(Buffer.buffer("ab"), Buffer.buffer("cdefghijklmno"), Buffer.buffer("p")), -1))
                 .chunkSize(4).build()).await().atMost(TIMEOUT);
         assertEquals("abcdefghijklmnop", stored.toString());
+    }
+
+    @Test
+    void theCapabilitiesRequestIsRetried() {
+        server.enqueue(answer(503));
+        server.enqueue(capabilities());
+        server.enqueue(answer(201, "Location", "/tus/u1"));
+        server.enqueue(answer(204, "Upload-Offset", "5"));
+
+        client(options()).upload(TusUploadRequest.builder(source("hello")).build()).await().atMost(TIMEOUT);
+
+        assertEquals(2, requests("OPTIONS"));
+    }
+
+    /** A proxy may answer OPTIONS itself while the server behind it is starting. */
+    @Test
+    void capabilitiesWithoutAVersionAreNotKept() {
+        TusClient client = client(options());
+        for (Canned first : List.of(answer(204), capabilities())) {
+            server.enqueue(first);
+            server.enqueue(answer(201, "Location", "/tus/u1"));
+            server.enqueue(answer(204, "Upload-Offset", "5"));
+            client.upload(TusUploadRequest.builder(source("hello")).build()).await().atMost(TIMEOUT);
+        }
+        assertEquals(2, requests("OPTIONS"));
+    }
+
+    /** Each attempt loses its answer, but the server keeps some bytes, so the upload gets there. */
+    @Test
+    void bytesThatTheServerKeptResetTheRetryBudget() {
+        server.enqueue(capabilities());
+        server.enqueue(answer(201, "Location", "/tus/u1"));
+        for (int kept = 1; kept <= 4; kept++) {
+            server.enqueue(answer(500));
+            server.enqueue(answer(200, "Upload-Offset", String.valueOf(kept)));
+        }
+        server.enqueue(answer(204, "Upload-Offset", "5"));
+
+        var result = client(options().maxRetries(1)).upload(TusUploadRequest.builder(source("hello")).build())
+                .await().atMost(TIMEOUT);
+
+        assertEquals(5, result.bytesUploaded());
+    }
+
+    @Test
+    void offsetsBeyondWhatWasSentAreRefused() {
+        // Creation sent no bytes.
+        server.enqueue(capabilities());
+        server.enqueue(answer(201, "Location", "/tus/u1", "Upload-Offset", "3"));
+        TusClient client = client(options());
+        TusUploadRequest request = TusUploadRequest.builder(source("hello")).chunkSize(2).build();
+        assertThrows(TusProtocolException.class, () -> client.upload(request).await().atMost(TIMEOUT));
+
+        // The chunk had two bytes.
+        server.enqueue(answer(201, "Location", "/tus/u1"));
+        server.enqueue(answer(204, "Upload-Offset", "4"));
+        assertThrows(TusProtocolException.class, () -> client.upload(request).await().atMost(TIMEOUT));
+
+        // The upload has five bytes.
+        server.enqueue(answer(201, "Location", "/tus/u1"));
+        server.enqueue(answer(500));
+        server.enqueue(answer(200, "Upload-Offset", "6"));
+        assertThrows(TusProtocolException.class, () -> client.upload(request).await().atMost(TIMEOUT));
+    }
+
+    @Test
+    void onCreatedHasTheUrlEvenIfTheUploadFails() {
+        server.enqueue(capabilities());
+        server.enqueue(answer(201, "Location", "/tus/u1"));
+        server.enqueue(answer(403));
+        List<String> created = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        assertThrows(TusProtocolException.class, () -> client(options()).upload(
+                TusUploadRequest.builder(source("hello")).onCreated(upload -> {
+                    created.add(upload.url());
+                    throw new IllegalStateException("a failing callback does not change the upload");
+                }).build()).await().atMost(TIMEOUT));
+
+        assertEquals(List.of(server.url() + "/u1"), created);
+        assertEquals(1, requests("PATCH"));
+    }
+
+    /** The answer is in the headers, so an endless body must neither fill the heap nor hold the request. */
+    @Test
+    void anEndlessResponseBodyIsCutOff() throws Exception {
+        CountDownLatch closed = new CountDownLatch(1);
+        HttpServer endless = vertx.createHttpServer().requestHandler(request -> {
+            request.connection().closeHandler(v -> closed.countDown());
+            request.response().setChunked(true).setStatusCode(503);
+            vertx.setPeriodic(1, id -> {
+                if (request.response().closed()) {
+                    vertx.cancelTimer(id);
+                } else {
+                    request.response().write(Buffer.buffer(new byte[8 * 1024]));
+                }
+            });
+        });
+        int port = endless.listen(0, "localhost").toCompletionStage().toCompletableFuture()
+                .get(5, TimeUnit.SECONDS).actualPort();
+        TusProtocolClient protocol = client(TusClientOptions.builder("http://localhost:" + port + "/tus")).protocol();
+
+        assertThrows(TusServerErrorException.class, () -> protocol.options().await().atMost(TIMEOUT));
+
+        assertTrue(closed.await(5, TimeUnit.SECONDS), "the connection is still open");
+    }
+
+    @Test
+    void invalidOptionsAreRefused() {
+        for (String url : new String[] { null, "", "/tus", "ftp://localhost/tus", "http:// localhost" }) {
+            assertThrows(IllegalArgumentException.class, () -> TusClientOptions.builder(url).build());
+        }
+        assertThrows(IllegalArgumentException.class, () -> options().connectTimeout(Duration.ofSeconds(-1)).build());
+        assertThrows(IllegalArgumentException.class, () -> options().requestTimeout(Duration.ofSeconds(-1)).build());
+        client(options().connectTimeout(Duration.ofDays(365)));
     }
 }

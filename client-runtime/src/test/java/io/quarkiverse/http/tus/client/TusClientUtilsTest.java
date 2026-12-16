@@ -1,8 +1,10 @@
 package io.quarkiverse.http.tus.client;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.TreeMap;
 
 import org.junit.jupiter.api.Test;
@@ -30,7 +32,10 @@ class TusClientUtilsTest {
         assertInstanceOf(TusVersionMismatchException.class, TusClientUtils.fromStatus(412, false));
         assertInstanceOf(TusPayloadTooLargeException.class, TusClientUtils.fromStatus(413, false));
         assertInstanceOf(TusChecksumMismatchException.class, TusClientUtils.fromStatus(460, false));
-        assertEquals(503, ((TusServerErrorException) TusClientUtils.fromStatus(503, false)).status());
+        assertInstanceOf(TusServerErrorException.class, TusClientUtils.fromStatus(503, false));
+        for (int status : new int[] { 401, 404, 409, 410, 412, 413, 423, 460, 500, 503 }) {
+            assertEquals(OptionalInt.of(status), TusClientUtils.fromStatus(status, status == 410).status());
+        }
         assertInstanceOf(TusProtocolException.class, TusClientUtils.fromStatus(302, false));
     }
 

@@ -1,5 +1,7 @@
 package io.quarkiverse.http.tus.client;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -28,7 +30,7 @@ public final class TusClientOptions {
     private final TusHttpClientCustomizer httpClientOptions;
 
     private TusClientOptions(Builder builder) {
-        this.url = builder.url;
+        this.url = requireHttpUrl(builder.url);
         this.chunkSize = validateChunkSize(builder.chunkSize, "chunkSize");
         this.checksumAlgorithm = builder.checksumAlgorithm;
         this.maxRetries = atLeast(0, builder.maxRetries, "maxRetries");
@@ -39,8 +41,8 @@ public final class TusClientOptions {
         this.maxPoolSize = builder.maxPoolSize == null
                 ? Math.max(PoolOptions.DEFAULT_MAX_POOL_SIZE, parallelism)
                 : atLeast(1, builder.maxPoolSize, "maxPoolSize");
-        this.connectTimeout = builder.connectTimeout;
-        this.requestTimeout = builder.requestTimeout;
+        this.connectTimeout = builder.connectTimeout == null ? null : notNegative(builder.connectTimeout, "connectTimeout");
+        this.requestTimeout = builder.requestTimeout == null ? null : notNegative(builder.requestTimeout, "requestTimeout");
         this.customizer = builder.customizer;
         this.httpClientOptions = builder.httpClientOptions;
     }
@@ -64,6 +66,20 @@ public final class TusClientOptions {
                     + " bytes (one chunk must fit in a single buffer), was " + chunkSize);
         }
         return chunkSize;
+    }
+
+    /** The message leaves the URL out, since it may have a password. */
+    private static String requireHttpUrl(String url) {
+        try {
+            URI uri = new URI(url);
+            if (("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getRawAuthority() != null) {
+                return url;
+            }
+        } catch (URISyntaxException | NullPointerException e) {
+            // Refused below.
+        }
+        throw new IllegalArgumentException("url must be an absolute http or https URL");
     }
 
     static int atLeast(int minimum, int value, String what) {

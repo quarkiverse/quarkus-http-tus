@@ -8,6 +8,6 @@ package io.quarkiverse.http.tus.client.error;
  */
 public class TusUploadLockedException extends TusClientException {
     public TusUploadLockedException(String message) {
-        super(message);
+        super(message, 423);
     }
 }
