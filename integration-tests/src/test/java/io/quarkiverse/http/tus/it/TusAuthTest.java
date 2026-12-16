@@ -1,6 +1,7 @@
 package io.quarkiverse.http.tus.it;
 
 import static io.restassured.RestAssured.given;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.Map;
 
@@ -67,5 +68,14 @@ class TusAuthTest {
                 .when().delete("/tus/550e8400-e29b-41d4-a716-446655440000")
                 .then()
                 .statusCode(401);
+    }
+
+    /** The body that nobody read must not block the next request on the connection. */
+    @Test
+    void theConnectionStaysUsableAfterA401() throws Exception {
+        assertEquals("401 204", RawHttp.statusThenOptions(
+                "PATCH /tus/550e8400-e29b-41d4-a716-446655440000 HTTP/1.1\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: 0\r\n"
+                        + "Content-Type: application/offset+octet-stream",
+                new byte[300_000]));
     }
 }

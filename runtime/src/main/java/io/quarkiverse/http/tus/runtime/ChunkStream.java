@@ -4,7 +4,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -30,7 +29,6 @@ final class ChunkStream {
     private final Multi<Buffer> multi;
     private final MessageDigest digest;
     private final AtomicLong count = new AtomicLong();
-    private final AtomicBoolean subscribed = new AtomicBoolean();
     private final AtomicReference<ChunkLimitExceededException> limitExceeded = new AtomicReference<>();
 
     /**
@@ -40,14 +38,21 @@ final class ChunkStream {
      * @param remainingKind the kind to raise for {@code maxRemaining} -- {@code ENTITY_LENGTH}
      *        while the upload's declared length bounds it, {@code MAX_SIZE} while
      *        the length is still deferred and the server-wide cap bounds it instead
+     * @param keepInterrupted end the stream normally when the client goes away, so that what arrived
+     *        until then is stored and the client can resume from there
      */
     ChunkStream(RoutingContext routingContext, MessageDigest digest, long maxChunkSize, long maxRemaining,
-            ChunkLimitExceededException.Kind remainingKind) {
+            ChunkLimitExceededException.Kind remainingKind, boolean keepInterrupted) {
         this.digest = digest;
         io.vertx.core.http.HttpServerRequest request = routingContext.request();
-        this.multi = HttpServerRequest.newInstance(request).toMulti()
+        Multi<Buffer> body = HttpServerRequest.newInstance(request).toMulti();
+        if (keepInterrupted) {
+            // Before the limits below, whose failures must still reach the store.
+            body = body.onFailure().recoverWithCompletion();
+        }
+        this.multi = body
                 .onSubscription().invoke(() -> {
-                    subscribed.set(true);
+                    UnreadBody.markRead(routingContext);
                     // A connection that closed before anyone read the body reported it to no
                     // one, and the stream would wait for bytes that never come.
                     if (request.response().closed()) {
@@ -88,11 +93,6 @@ final class ChunkStream {
      */
     ChunkLimitExceededException limitExceeded() {
         return limitExceeded.get();
-    }
-
-    /** Whether the body has been (or is being) read; if not, it is still paused in Vert.x. */
-    boolean subscribed() {
-        return subscribed.get();
     }
 
     /** Bytes that have flowed through so far. */

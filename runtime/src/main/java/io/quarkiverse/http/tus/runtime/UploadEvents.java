@@ -114,7 +114,13 @@ public class UploadEvents {
         fire(uploadTerminatedEvent, uploadId, new TusUploadTerminatedEvent(uploadId));
     }
 
+    /** A final upload has no chunks of its own: its progress stream goes to 100% at once, and ends. */
     public void concatenationCompleted(String finalId, List<String> partialIds, UploadInfo info) {
+        uploadProgressService.finishUpload(finalId);
+        sendProgress(finalId, info.getEntityLength(), info.getEntityLength());
+        if (sseServiceInstance.isResolvable()) {
+            sseServiceInstance.get().unregister(finalId);
+        }
         fire(concatenationCompletedEvent, finalId, new TusConcatenationCompletedEvent(
                 finalId, List.copyOf(partialIds), info.getEntityLength(),
                 info.getMetadata(), info.getUploaderId()));

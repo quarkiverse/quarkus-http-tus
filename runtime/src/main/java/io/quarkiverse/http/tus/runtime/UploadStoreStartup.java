@@ -30,6 +30,11 @@ public class UploadStoreStartup {
         requireNotNegative("stale-upload-timeout", config.staleUploadTimeout());
         requireNotNegative("sse-hold-open-timeout", config.sseHoldOpenTimeout());
 
+        requirePositive("rate-limit-requests-per-minute", config.rateLimitRequestsPerMinute());
+        requirePositive("rate-limit-burst-size", config.rateLimitBurstSize());
+        requirePositive("max-concat-parts", config.maxConcatParts());
+        TusExtensions.validate(config.extensions());
+
         long maxChunkSize = config.maxChunkSize().asLongValue();
         long maxSize = config.maxSize().asLongValue();
         if (maxChunkSize > maxSize) {
@@ -42,6 +47,12 @@ public class UploadStoreStartup {
                 throw new IllegalArgumentException("quarkus.http-tus.checksum-algorithms contains '" + algorithm
                         + "', which is not one of sha1, md5 and sha256");
             }
+        }
+    }
+
+    private static void requirePositive(String property, long value) {
+        if (value < 1) {
+            throw new IllegalArgumentException("quarkus.http-tus." + property + " must be at least 1: " + value);
         }
     }
 

@@ -65,7 +65,7 @@ public class UploadProgressService {
         }
 
         if (!expired.isEmpty()) {
-            LOG.infof("Cleaned up %d stale progress entries", expired.size());
+            LOG.debugf("Removed %d stale progress entries", expired.size());
         }
     }
 }

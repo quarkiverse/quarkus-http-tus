@@ -18,8 +18,8 @@ import io.vertx.core.buffer.Buffer;
  * calling into the store. A store should be implementable by someone who knows their storage
  * system and has never read the TUS specification.
  * <p>
- * Consumers provide an implementation as a CDI bean, typically
- * {@code @ApplicationScoped @Alternative @Priority(1)}. Stores that would rather receive a whole
+ * Consumers provide an implementation as a CDI bean. An {@code @ApplicationScoped} bean is enough: it
+ * replaces the bundled store. Stores that would rather receive a whole
  * chunk as a {@code byte[]} than a stream can extend {@link BufferingUploadStore} instead of
  * implementing the staged write themselves.
  *
@@ -105,15 +105,16 @@ public interface UploadStore {
      * past the framework's own validation, and writing there would overwrite bytes that were
      * already acknowledged.
      *
-     * Failures come down {@code data} too — the client hung up, or the framework cut the body
-     * off at a limit. Let them fail the returned {@code Uni} as they are, unwrapped: the
+     * Failures come down {@code data} too — the client hung up in a chunk with a checksum, or the
+     * framework cut the body off at a limit. Let them fail the returned {@code Uni} as they are, unwrapped: the
      * framework decides the response from the failure's type. Every failure, including a
      * missing upload or a stale offset, must be a failure of the returned {@code Uni}, never a
      * synchronous throw.
      *
      * @param data the chunk, as a backpressured stream of buffers; subscribe exactly once
      * @param expectedLength the declared chunk length in bytes, for backends that must know it up
-     *        front (S3 needs a content length per part); {@code -1} if unknown
+     *        front (S3 needs a content length per part); {@code -1} if unknown. The stream may end
+     *        normally before that: if the client goes away, the framework stores what has arrived
      * @return the number of bytes actually staged
      * @throws UploadNotFoundException (as a failure) if the upload does not exist
      * @throws OffsetMismatchException (as a failure) if {@code offset} is not the upload's current offset

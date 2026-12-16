@@ -77,27 +77,37 @@ public class TusProgressResource {
                     if (info == null || authorizer.isDenied(info, currentUserId)) {
                         throw new NotFoundException();
                     }
-                    openStream(uploadID, info, eventSink);
+                    openStream(uploadID, eventSink);
                 })
+                // Again, now that the sink is registered: an upload that ended before that sends no
+                // progress any more, so nothing else would end this stream.
+                .chain(() -> uploadStore.findUploadInfo(uploadID)
+                        .ifNoItem().after(STORE_TIMEOUT).fail()
+                        .emitOn(command -> requestContext.runOnContext(v -> command.run()))
+                        .invoke(found -> endIfOver(uploadID, found.orElse(null)))
+                        .onFailure().invoke(e -> LOG.debugf(e, "Upload %s: cannot tell whether it has ended", uploadID))
+                        .onFailure().recoverWithNull())
                 .replaceWithVoid();
     }
 
-    private void openStream(String uploadID, UploadInfo info, SseEventSink eventSink) {
-        LOG.infof("Registering SSE sink for uploadID=%s", uploadID);
+    private void openStream(String uploadID, SseEventSink eventSink) {
+        LOG.debugf("Upload %s: a client opened the progress stream", uploadID);
         sseService.register(uploadID, eventSink);
-
-        // Nothing would be sent for it any more, so say where it stands and end the stream.
-        if (!info.isFinalConcat() && info.getOffset() == info.getEntityLength()) {
-            UploadProgress done = new UploadProgress(info.getEntityLength());
-            done.uploadedBytes = info.getOffset();
-            sseService.sendProgress(uploadID, done);
-            sseService.unregister(uploadID);
-            return;
-        }
 
         UploadProgress current = uploadProgressService.getProgress(uploadID);
         if (current != null) {
             sseService.sendProgress(uploadID, current);
+        }
+    }
+
+    private void endIfOver(String uploadID, UploadInfo info) {
+        if (info == null) {
+            sseService.unregister(uploadID);
+        } else if (!info.isFinalConcat() && info.getOffset() == info.getEntityLength()) {
+            UploadProgress done = new UploadProgress(info.getEntityLength());
+            done.uploadedBytes = info.getOffset();
+            sseService.sendProgress(uploadID, done);
+            sseService.unregister(uploadID);
         }
     }
 }

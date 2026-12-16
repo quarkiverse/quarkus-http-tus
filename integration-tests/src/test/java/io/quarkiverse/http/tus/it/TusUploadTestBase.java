@@ -658,4 +658,19 @@ abstract class TusUploadTestBase {
                 .statusCode(201)
                 .header("Upload-Expires", notNullValue());
     }
+
+    /** Refused by the container or by a filter, so the resource never sees the body. */
+    @Test
+    void theConnectionStaysUsableAfterARefusedRequest() throws Exception {
+        String patch = "PATCH /tus/550e8400-e29b-41d4-a716-446655440000 HTTP/1.1\r\nTus-Resumable: 1.0.0\r\nUpload-Offset: 0\r\n";
+        assertEquals("415 204", RawHttp.statusThenOptions(patch + "Content-Type: text/plain", new byte[500]));
+        assertEquals("400 204", RawHttp.statusThenOptions(patch.replace("PATCH", "POST")
+                + "X-HTTP-Method-Override: TRACE\r\nContent-Type: application/offset+octet-stream", new byte[500]));
+    }
+
+    @Test
+    void testNegativeUploadLengthReturns400() {
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Length", "-1")
+                .when().post("/tus").then().statusCode(400);
+    }
 }

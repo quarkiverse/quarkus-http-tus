@@ -2,7 +2,6 @@ package io.quarkiverse.http.tus.runtime;
 
 import java.security.MessageDigest;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -46,14 +45,16 @@ public class UploadWriter {
     /**
      * Streams the request body into the store at {@code offset}: stage, then commit if the
      * checksum matched or abort if it did not, then progress bookkeeping and events. Resolves to
-     * the new offset. The caller holds the upload's lock and releases it afterwards; nothing here
-     * does. Fails with {@link ChecksumMismatch}, {@link ChunkLimitExceededException},
+     * the new offset. If the client goes away with {@code keepInterrupted} set, the bytes that
+     * arrived are committed, unless a checksum was to cover the whole chunk.
+     * <p>
+     * The caller holds the upload's lock and releases it afterwards; nothing here does. Fails with {@link ChecksumMismatch},
+     * {@link ChunkLimitExceededException},
      * {@link OffsetMismatchException}, {@link UploadLockLostException},
      * {@link UploadNotFoundException} or the store's failure.
      */
     public Uni<Long> write(UploadLock lock, UploadInfo info, long offset, RoutingContext routingContext,
-            ChecksumInfo checksumInfo, MessageDigest digest, Long contentLength,
-            AtomicReference<ChunkStream> streamRef) {
+            ChecksumInfo checksumInfo, MessageDigest digest, Long contentLength, boolean keepInterrupted) {
         final String uploadID = lock.uploadId();
         final long entityLength = info.getEntityLength();
         // While the length is deferred there is no Upload-Length to bound the stream against, but
@@ -68,8 +69,7 @@ public class UploadWriter {
                 ? ChunkLimitExceededException.Kind.ENTITY_LENGTH
                 : ChunkLimitExceededException.Kind.MAX_SIZE;
         ChunkStream stream = new ChunkStream(routingContext, digest, tusRuntimeConfig.maxChunkSize().asLongValue(), remaining,
-                remainingKind);
-        streamRef.set(stream);
+                remainingKind, keepInterrupted && checksumInfo == null);
         // Completion is a transition, decided once: only the commit that reaches the declared
         // length fires it, and the record it reports is re-read after that commit.
         AtomicBoolean completed = new AtomicBoolean();
