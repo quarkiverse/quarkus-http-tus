@@ -1,5 +1,5 @@
 name: "TUS client"
-description: "Client for the tus 1.0.0 resumable-upload protocol: one call per protocol operation, plus a resumable upload loop with progress, checksums, defer-length and parallel upload via concatenation"
+description: "Send large files to a server, and continue where the upload stopped after a connection failure"
 artifactId: "quarkus-http-tus-client"
 metadata:
   keywords:

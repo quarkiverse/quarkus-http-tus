@@ -22,6 +22,7 @@ H -> P : create(options)
 P -> T : POST Upload-Length, Upload-Metadata
 T --> P : 201 Location
 P --> H : TusUpload(url, offset=0)
+H -> U : onCreated(TusUpload)
 
 loop chunk by chunk from the current offset
   H -> F : slice(offset)
@@ -45,7 +46,7 @@ alt source.replayable() and attempts remain
   P -> T : HEAD
   T --> P : 200 Upload-Offset: k
   P --> H : k
-  note right of H : k is the truth; the loop resumes\nfrom k with a single shared retry budget
+  note right of H : k is the truth; the loop resumes\nfrom k and if k has advanced, the retries start again
   H -> F : slice(k)
   H -> P : patch(url, k, chunk)
 else one-shot source, or budget exhausted

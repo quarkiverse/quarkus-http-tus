@@ -1,188 +1,103 @@
-= CDI Lifecycle Events
+= Observe Upload Events
+:description: The CDI events that quarkus-http-tus fires when uploads are created, receive bytes, complete or are deleted.
 
 include::./includes/attributes.adoc[]
 
-The extension fires CDI events at each TUS upload lifecycle point. Your application can observe these events to integrate upload processing into your business logic -- virus scanning, thumbnail generation, database persistence, notifications, and more.
-
-== Event Types
-
-All events are Java records in the `io.quarkiverse.http.tus.event` package.
-
-=== TusUploadCreatedEvent
-
-Fired when a new upload is created via POST.
-
-[cols="1,1,2"]
-|===
-| Field | Type | Description
-
-| `uploadId`
-| `String`
-| ID of the created upload
-
-| `totalSize`
-| `long`
-| Declared upload size in bytes (-1 if deferred)
-
-| `deferredLength`
-| `boolean`
-| Whether the upload size is deferred
-
-| `partial`
-| `boolean`
-| Whether this is a partial upload (for concatenation)
-
-| `metadata`
-| `String`
-| Raw `Upload-Metadata` header value (Base64-encoded key-value pairs), or null
-
-| `uploaderId`
-| `String`
-| Authenticated user ID who created the upload, or null
-|===
-
-=== TusChunkReceivedEvent
-
-Fired after each successful PATCH writes a chunk of data.
-
-[cols="1,1,2"]
-|===
-| Field | Type | Description
-
-| `uploadId`
-| `String`
-| ID of the upload
-
-| `chunkSize`
-| `long`
-| Size of the received chunk in bytes
-
-| `newOffset`
-| `long`
-| New upload offset after writing the chunk
-
-| `totalSize`
-| `long`
-| Declared total upload size in bytes (-1 while it is deferred)
-|===
-
-=== TusUploadCompletedEvent
-
-Fired when an upload is fully received (offset equals total size).
-
-Fired at most once per upload. It fires when the write that reaches the total size is stored. A PATCH that the client sends again at the final offset adds nothing, so it does not fire the event again, and neither does a restart. If the application stops between that write and the event, the event is lost: an application that must not miss an upload also has to look for completed uploads at startup.
-
-[cols="1,1,2"]
-|===
-| Field | Type | Description
-
-| `uploadId`
-| `String`
-| ID of the completed upload
-
-| `totalSize`
-| `long`
-| Total upload size in bytes
-
-| `partial`
-| `boolean`
-| Whether this is a partial upload. Its bytes become part of a final upload later, which has its own event: `TusConcatenationCompletedEvent`
-
-| `metadata`
-| `String`
-| Raw `Upload-Metadata` header value, or null
-
-| `uploaderId`
-| `String`
-| Authenticated user ID who created the upload, or null
-|===
-
-=== TusUploadTerminatedEvent
-
-Fired when an upload is deleted via DELETE. A DELETE of an upload that does not exist gets a 404 and fires no event.
-
-[cols="1,1,2"]
-|===
-| Field | Type | Description
-
-| `uploadId`
-| `String`
-| ID of the terminated upload
-|===
-
-=== TusConcatenationCompletedEvent
-
-Fired when a final concatenation merges partial uploads.
-
-[cols="1,1,2"]
-|===
-| Field | Type | Description
-
-| `finalUploadId`
-| `String`
-| ID of the merged final upload
-
-| `partialUploadIds`
-| `List<String>`
-| IDs of the partial uploads that were merged
-
-| `totalSize`
-| `long`
-| Total size of the merged upload in bytes
-
-| `metadata`
-| `String`
-| Raw `Upload-Metadata` header value, or null
-
-| `uploaderId`
-| `String`
-| Authenticated user ID, or null
-|===
-
-== Observing Events
-
-[IMPORTANT]
-====
-An observer cannot change the outcome of a request. The event fires after the bytes are stored, or removed. If an observer throws an exception, the extension logs it and answers the client as usual. CDI does not call the observers that remain after the one that failed.
-====
-
-NOTE: Events are fired synchronously by default. A synchronous observer blocks the HTTP response until it returns. Keep observer logic fast, and move long work to another thread (see below). The chunk and completion events fire while the request still holds the upload's lock. A synchronous observer that runs longer than `quarkus.http-tus.lock-timeout` can lose that lock. Another request, for example a DELETE, can then take it over.
-
-Use standard CDI `@Observes` to handle events:
+The extension fires a CDI event at each step of an upload. Observe the events to connect uploads to your application.
 
 [source,java]
 ----
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.http.tus.event.*;
+
+import io.quarkiverse.http.tus.event.TusUploadCompletedEvent;
+import io.quarkiverse.http.tus.event.TusUploadTerminatedEvent;
 
 @ApplicationScoped
 public class UploadProcessor {
 
     void onCompleted(@Observes TusUploadCompletedEvent event) {
-        // Trigger virus scan
-        scanService.scanAsync(event.uploadId());
+        if (!event.partial()) {
+            documents.add(event.uploadId());
+        }
     }
 
     void onTerminated(@Observes TusUploadTerminatedEvent event) {
-        // Clean up any related database records
-        uploadRepository.deleteByUploadId(event.uploadId());
+        documents.remove(event.uploadId());
     }
 }
 ----
 
-=== Asynchronous Observation
+== Events
 
-The extension fires its events synchronously, so an `@ObservesAsync` method does not receive them. For long work, fire an event of your own asynchronously from a short synchronous observer:
+The events are Java records in the package `io.quarkiverse.http.tus.event`.
+
+[cols="2,3,3"]
+|===
+| Event | Fired when | Fields
+
+| `TusUploadCreatedEvent`
+| A client has created an upload. The final upload of a concatenation fires it too.
+| `uploadId`, `totalSize`, `deferredLength`, `partial`, `metadata`, `uploaderId`
+
+| `TusChunkReceivedEvent`
+| The server has stored a chunk. The bytes can come with a PATCH or with the creation of the upload. A PATCH without bytes fires the event with a `chunkSize` of 0.
+| `uploadId`, `chunkSize`, `newOffset`, `totalSize`
+
+| `TusUploadCompletedEvent`
+| The server has all bytes of an upload.
+| `uploadId`, `totalSize`, `partial`, `metadata`, `uploaderId`
+
+| `TusConcatenationCompletedEvent`
+| The server has joined partial uploads into a final upload.
+| `finalUploadId`, `partialUploadIds`, `totalSize`, `metadata`, `uploaderId`
+
+| `TusUploadTerminatedEvent`
+| A client has deleted an upload.
+| `uploadId`
+|===
+
+The fields have these meanings:
+
+`totalSize`:: The length of the upload in bytes. It is -1 until the client declares the length.
+`deferredLength`:: The client declares the length later.
+`partial`:: The upload is one part of a parallel upload.
+`newOffset`:: The number of bytes that the server has after the chunk.
+`metadata`:: The value of the `Upload-Metadata` header, or null. Decode it with `TusMetadata.parse()`. See xref:uploaded-files.adoc#file-name[Get the name of the file].
+`uploaderId`:: The name of the user who created the upload, or null.
+
+A final upload never fires `TusUploadCompletedEvent`. Observe `TusConcatenationCompletedEvent` for it.
+
+The extension fires no event when it removes an upload that has expired or that nobody continues.
+
+== Order and guarantees
+
+* The extension fires an event after the bytes are stored or removed, and before it answers the client.
+* `TusUploadCompletedEvent` is fired at most once per upload. It is lost if the application stops between the last write and the event.
+* An observer cannot refuse an upload. If an observer throws an exception, the extension logs it and answers the client as usual. CDI does not call the observers that come after it.
+
+[#slow-work]
+== Do slow work
+
+The client waits until all observers have returned.
+The request also keeps the lock of the upload during the chunk and completion events.
+If an observer runs longer than `quarkus.http-tus.lock-timeout`, another request can take the lock.
+
+The extension fires its events synchronously, so a method with `@ObservesAsync` does not receive them.
+For slow work, fire an asynchronous event of your own from a short observer:
 
 [source,java]
 ----
+import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.event.ObservesAsync;
 import jakarta.inject.Inject;
 
+import io.quarkiverse.http.tus.event.TusUploadCompletedEvent;
+
 @ApplicationScoped
-public class AsyncUploadProcessor {
+public class ThumbnailCreator {
 
     public record UploadReady(String uploadId) {
     }
@@ -191,35 +106,13 @@ public class AsyncUploadProcessor {
     Event<UploadReady> uploadReady;
 
     void onCompleted(@Observes TusUploadCompletedEvent event) {
-        uploadReady.fireAsync(new UploadReady(event.uploadId()));
+        if (!event.partial()) {
+            uploadReady.fireAsync(new UploadReady(event.uploadId()));
+        }
     }
 
-    void process(@ObservesAsync UploadReady event) {
-        // This runs in a separate thread and does not block the HTTP response
-        thumbnailService.generate(event.uploadId());
+    void createThumbnail(@ObservesAsync UploadReady event) {
+        // Runs on another thread. The client does not wait for it.
     }
-}
-----
-
-== Parsing Upload Metadata
-
-The `metadata` field in events contains the raw `Upload-Metadata` header value. TUS metadata is formatted as comma-separated key-value pairs where values are Base64-encoded. A key is printable ASCII without spaces or commas, up to 64 characters:
-
-[source]
-----
-filename dGVzdC50eHQ=,filetype dGV4dC9wbGFpbg==
-----
-
-Use `TusMetadata.parse()` to decode it. It returns an empty `Optional` if the header is not valid; the extension already rejects such a header with `400`, so an event never carries one:
-
-[source,java]
-----
-import io.quarkiverse.http.tus.TusMetadata;
-import java.util.Map;
-
-void onCreated(@Observes TusUploadCreatedEvent event) {
-    Map<String, String> metadata = TusMetadata.parse(event.metadata()).orElseThrow();
-    String filename = metadata.get("filename");  // "test.txt"
-    String filetype = metadata.get("filetype");  // "text/plain"
 }
 ----

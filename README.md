@@ -9,24 +9,18 @@
 
 Quarkus extensions for the [TUS resumable upload protocol](https://tus.io/protocols/resumable-upload) (v1.0.0): a server and a client.
 
-## Features
+If the connection breaks during an upload, the client asks the server how many bytes it has, and continues from there.
 
-- TUS v1.0.0 core protocol, with the extensions creation, creation-with-upload, creation-defer-length, termination, checksum, expiration, concatenation and concatenation-unfinished
-- The only extension that is not supported yet is `checksum-trailer`: it needs HTTP request trailers, which Vert.x adds in version 5.3. Send `Upload-Checksum` as a request header instead. See [Checksum Trailers](https://docs.quarkiverse.io/quarkus-http-tus/dev/configuration.html#checksum-trailers)
-- Pluggable storage backends via SPI (`UploadStore` interface)
-- CDI lifecycle events for upload created, chunk received, upload completed, upload terminated, and concatenation completed
-- Optional SSE (Server-Sent Events) for real-time upload progress
-- Optional authentication filter
-- Checksum validation (SHA-1, MD5, SHA-256)
-- Automatic expiration of uploads, complete or not, and removal of stale incomplete ones
+- `quarkus-http-tus` receives uploads. It stores them in a directory, or in a [storage backend of your own](https://docs.quarkiverse.io/quarkus-http-tus/dev/storage-spi.html), and fires CDI events.
+- `quarkus-http-tus-client` sends uploads to any TUS server, with retries, checksums and parallel uploads.
 
-## Compatibility
-
-The extensions need Quarkus 4.0 or later and Java 21 or later.
+The server supports all extensions of the protocol except `checksum-trailer`, which [needs a later version of Vert.x](https://docs.quarkiverse.io/quarkus-http-tus/dev/configuration.html#checksum-trailers).
 
 ## Getting started
 
-Add the server extension, replacing `LATEST_VERSION` with the version shown in the badge above:
+The extensions need Java 21 or later and Quarkus 4.0 or later.
+
+Add the server extension. Replace `LATEST_VERSION` with the version in the badge above:
 
 ```xml
 <dependency>
@@ -36,69 +30,58 @@ Add the server extension, replacing `LATEST_VERSION` with the version shown in t
 </dependency>
 ```
 
-Two more artifacts use the same group:
-
-- `quarkus-http-tus-client` uploads *to* a TUS server. It is independent of the server extension. See [TUS Client](https://docs.quarkiverse.io/quarkus-http-tus/dev/client.html).
-- `quarkus-http-tus-tck` is a contract test for authors of a custom storage backend. See [Custom Storage Backends](https://docs.quarkiverse.io/quarkus-http-tus/dev/storage-spi.html).
-
-### Minimal Configuration
-
-The extension works out of the box with sensible defaults. Add to `application.properties` to customize:
+Your application now receives uploads at `/tus`. Choose a directory for them in `application.properties`:
 
 ```properties
-# Max upload size (default: 100 GB)
-quarkus.http-tus.max-size=1G
-
-# Upload storage directory (default: ${java.io.tmpdir}/quarkus-http-tus-uploads)
-quarkus.http-tus.store.local.upload-dir=/var/uploads
-
-# Time after creation at which an upload expires, complete or not (default: 24 hours)
-quarkus.http-tus.expiration=48H
+quarkus.http-tus.store.local.upload-dir=/var/lib/my-app/uploads
 ```
 
-### TUS Endpoints
-
-The extension registers the following endpoints at `/tus`:
-
-| Method | Path | Description |
-|---|---|---|
-| `OPTIONS` | `/tus` | TUS capability discovery (protocol version, extensions, max size, checksum algorithms) |
-| `POST` | `/tus` | Create a new upload (supports creation-with-upload and concatenation) |
-| `HEAD` | `/tus/{id}` | Query upload status (offset, length, expiration) |
-| `PATCH` | `/tus/{id}` | Upload a chunk of data (resumable) |
-| `DELETE` | `/tus/{id}` | Terminate and delete an upload |
-
-### Quick Example: Observing Upload Events
+Observe an event to work with a complete upload:
 
 ```java
+import io.quarkiverse.http.tus.event.TusUploadCompletedEvent;
 import io.quarkus.logging.Log;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.http.tus.event.*;
 
 @ApplicationScoped
-public class UploadEventHandler {
-
-    void onCreated(@Observes TusUploadCreatedEvent event) {
-        Log.infof("Upload started: %s (%d bytes)", event.uploadId(), event.totalSize());
-    }
+public class UploadLogger {
 
     void onCompleted(@Observes TusUploadCompletedEvent event) {
-        Log.infof("Upload finished: %s", event.uploadId());
-        // Process the completed file...
+        Log.infof("Upload %s has %d bytes", event.uploadId(), event.totalSize());
     }
 }
 ```
 
-Read the full [documentation](https://docs.quarkiverse.io/quarkus-http-tus/dev/index.html).
+## Documentation
 
-## Building
+- [Getting Started](https://docs.quarkiverse.io/quarkus-http-tus/dev/index.html)
+- [Use the Uploaded Files](https://docs.quarkiverse.io/quarkus-http-tus/dev/uploaded-files.html)
+- [Deploy to Production](https://docs.quarkiverse.io/quarkus-http-tus/dev/deployment.html)
+- [Upload to a TUS Server](https://docs.quarkiverse.io/quarkus-http-tus/dev/client.html)
+- [Configuration Reference](https://docs.quarkiverse.io/quarkus-http-tus/dev/config-reference.html)
+
+## Contributing
+
+Build the project and run the tests:
 
 ```shell
-mvn clean install
+mvn install
 ```
 
-The build formats the sources. The S3 store tests run only when `TUS_S3_ENDPOINT` points at an S3 server.
+- The build formats the sources.
+- The tests of the S3 store run only if `TUS_S3_ENDPOINT` has the URL of an S3 server.
+- To test native executables, add `-Dnative`.
+- After you change a file in `docs/diagrams`, run `scripts/render-diagrams.sh`.
+
+The module `integration-tests` has a web page to try the protocol by hand. It shows each request and its TUS headers:
+
+```shell
+mvn install -DskipTests
+mvn quarkus:dev -pl integration-tests
+```
+
+Then open <http://localhost:8080/>.
 
 ## Contributors ✨
 

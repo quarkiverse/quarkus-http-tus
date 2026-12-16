@@ -1,0 +1,157 @@
+= Deploy to Production
+:description: Storage, size limits, proxies, CORS, rate limiting and monitoring for the quarkus-http-tus server.
+
+include::./includes/attributes.adoc[]
+
+== Choose a directory for the uploads
+
+The default directory is inside the temporary directory of the operating system, which may be emptied at any time.
+Set a directory on a disk that has room for all uploads that have not expired:
+
+[source,properties]
+----
+quarkus.http-tus.store.local.upload-dir=/var/lib/my-app/uploads
+----
+
+* If the directory does not exist, the extension creates it, and only the user who runs the application can access it.
+* If the directory exists, the extension keeps its permissions. It logs a warning if all users of the machine can access it.
+* Only one application can use the directory. A second process that uses it does not start.
+
+The bundled store works on one node only. For several nodes, xref:storage-spi.adoc[write a storage backend] with locks that all nodes share.
+
+== Set the size limits
+
+[source,properties]
+----
+quarkus.http-tus.max-size=5G
+quarkus.http-tus.max-chunk-size=50M
+quarkus.http.limits.max-body-size=50M
+----
+
+The first property limits a whole upload, and the second one limits the bytes of one request.
+Quarkus has a limit for requests too, with a default of `10240K`. If you allow larger chunks, increase both limits.
+
+The server writes the bytes to the store as they arrive, so large chunks do not need more memory.
+
+[#interrupted-chunks]
+== Help clients with a slow connection
+
+If the connection breaks in the middle of a chunk, the server keeps the bytes that have arrived.
+The client continues from there.
+
+This is not possible in two cases, and the client then sends the whole chunk again:
+
+* The chunk has a checksum. The server cannot verify a part of it.
+* The request creates the upload. The client does not know the URL of the upload yet.
+
+For clients that send checksums, use small chunks.
+
+== Configure a reverse proxy
+
+A proxy must not change or hold back the requests:
+
+* Allow request bodies as large as your chunks.
+* Turn off the buffering of requests. Otherwise the server gets a chunk only when it is complete, and an interrupted chunk is lost.
+* Allow the methods `HEAD`, `PATCH` and `DELETE`. If that is not possible, clients can send POST with the header `X-HTTP-Method-Override`.
+
+With nginx:
+
+[source,nginx]
+----
+location /tus {
+    proxy_pass http://my-app:8080;
+    proxy_http_version 1.1;
+    proxy_request_buffering off;
+    client_max_body_size 50m;
+}
+----
+
+The server puts the path of an upload in the `Location` header, without a host.
+If the proxy adds a path prefix, set `quarkus.http.root-path` to the same prefix, or let the proxy rewrite the header.
+
+== Allow uploads from another origin
+
+If the page that uploads comes from another origin, the browser needs CORS headers.
+It also hides response headers from the page unless you expose them:
+
+[source,properties]
+----
+quarkus.http.cors.enabled=true
+quarkus.http.cors.origins=https://app.example.com
+quarkus.http.cors.methods=OPTIONS,POST,HEAD,PATCH,DELETE
+quarkus.http.cors.headers=Authorization,Content-Type,Tus-Resumable,Upload-Length,Upload-Offset,Upload-Metadata,Upload-Checksum,Upload-Concat,Upload-Defer-Length,X-HTTP-Method-Override
+quarkus.http.cors.exposed-headers=Location,Tus-Resumable,Tus-Version,Tus-Extension,Tus-Max-Size,Tus-Checksum-Algorithm,Upload-Offset,Upload-Length,Upload-Metadata,Upload-Concat,Upload-Defer-Length,Upload-Expires
+----
+
+[#rate-limiting]
+== Limit the request rate
+
+The extension can limit how many POST and PATCH requests each client sends. Enable the limit when you build the application:
+
+[source,properties]
+----
+quarkus.http-tus.rate-limit-enabled=true
+quarkus.http-tus.rate-limit-requests-per-minute=120
+quarkus.http-tus.rate-limit-burst-size=20
+----
+
+A client that sends more requests gets status `429`, with the time to wait in the `Retry-After` header.
+
+The extension identifies a client by its user. Without a user, it uses the address of the connection.
+Behind a proxy, that is the address of the proxy, so all clients share one limit.
+Tell Quarkus to use the address that the proxy forwards, and from which proxy to accept it:
+
+[source,properties]
+----
+quarkus.http.proxy.proxy-address-forwarding=true
+quarkus.http.proxy.trusted-proxies=10.0.0.1
+----
+
+WARNING: Always set `trusted-proxies`. Otherwise a client can send another address with each request, and the limit has no effect.
+
+== Protect the uploads
+
+See xref:authentication.adoc[Protect Uploads].
+
+== Monitor the server
+
+With the `quarkus-micrometer` extension and a registry, the extension has these metrics:
+
+[cols="1,2"]
+|===
+| Metric | Meaning
+
+| `tus.uploads.started`
+| Number of uploads that clients have created
+
+| `tus.uploads.completed`
+| Number of uploads for which the server has all bytes. The parts of a parallel upload count too.
+
+| `tus.uploads.bytes`
+| Sizes of the completed uploads
+
+| `tus.uploads.terminated`
+| Number of uploads that clients have deleted
+
+| `tus.uploads.concatenated`
+| Number of final uploads that the server has joined
+
+| `tus.chunks.received`
+| Number of chunks that the server has stored
+|===
+
+With the `quarkus-smallrye-health` extension, the readiness check includes the store.
+If the store fails, the check reports `DOWN`, and the log has the reason.
+
+== Find problems
+
+The extension logs problems of the server and of the store as errors and warnings.
+Problems that a client causes, such as a wrong checksum, are debug messages.
+To see them, change the log level:
+
+[source,properties]
+----
+quarkus.log.category."io.quarkiverse.http.tus".level=DEBUG
+----
+
+In dev mode, the Dev UI shows the active configuration and the store.

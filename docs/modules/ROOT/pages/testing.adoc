@@ -1,156 +1,116 @@
-= Testing
-:description: Testing an application that uses quarkus-http-tus: the in-memory store, REST-assured against the TUS endpoints, SSE, and integration tests in JVM and native mode.
+= Test Your Application
+:description: Test uploads, event observers and storage backends of an application that uses quarkus-http-tus.
 
 include::./includes/attributes.adoc[]
 
-This guide covers testing strategies for applications that use the Quarkus HTTP TUS extension.
+== Test an upload
 
-== @QuarkusTest (Dev Mode)
+Send the requests of the protocol with REST Assured in a `@QuarkusTest`.
+Use a directory of its own for the uploads, so that the tests do not share one with the application in dev mode:
 
-`@QuarkusTest` starts your application in dev mode and allows full CDI injection. This is the primary way to test TUS upload behavior including CDI event observation.
-
-=== Basic Test Setup
+[source,properties]
+----
+%test.quarkus.http-tus.store.local.upload-dir=target/uploads
+----
 
 [source,java]
 ----
-import io.quarkus.test.junit.QuarkusTest;
+import static io.restassured.RestAssured.given;
+
 import org.junit.jupiter.api.Test;
 
-import static io.restassured.RestAssured.given;
-import static org.hamcrest.CoreMatchers.notNullValue;
+import io.quarkus.test.junit.QuarkusTest;
 
 @QuarkusTest
-class MyTusTest {
+class UploadTest {
 
-    @Test
-    void testCreateUpload() {
-        given()
-                .header("Tus-Resumable", "1.0.0")
-                .header("Upload-Length", "1024")
-                .when().post("/tus")
-                .then()
-                .statusCode(201)
-                .header("Location", notNullValue());
-    }
-}
-----
-
-=== Observing CDI Events in Tests
-
-Create a test observer bean to capture CDI events fired during uploads:
-
-[source,java]
-----
-import io.quarkus.arc.Unremovable;
-import jakarta.enterprise.event.Observes;
-import jakarta.inject.Singleton;
-import io.quarkiverse.http.tus.event.*;
-import java.util.concurrent.CopyOnWriteArrayList;
-
-@Singleton
-@Unremovable
-public class TusTestObserver {
-
-    public final CopyOnWriteArrayList<TusUploadCreatedEvent> createdEvents = new CopyOnWriteArrayList<>();
-    public final CopyOnWriteArrayList<TusUploadCompletedEvent> completedEvents = new CopyOnWriteArrayList<>();
-
-    public void onCreated(@Observes TusUploadCreatedEvent event) {
-        createdEvents.add(event);
-    }
-
-    public void onCompleted(@Observes TusUploadCompletedEvent event) {
-        completedEvents.add(event);
-    }
-
-    public void reset() {
-        createdEvents.clear();
-        completedEvents.clear();
-    }
-}
-----
-
-Then inject and assert on it in your test:
-
-[source,java]
-----
-@QuarkusTest
-class MyTusEventTest {
-
-    @Inject
-    TusTestObserver observer;
-
-    @BeforeEach
-    void setUp() {
-        observer.reset();
-    }
-
-    @Test
-    void testCompletedEventFired() {
-        byte[] data = "test".getBytes();
+    static String upload(byte[] data) {
         String location = given()
                 .header("Tus-Resumable", "1.0.0")
-                .header("Upload-Length", String.valueOf(data.length))
+                .header("Upload-Length", data.length)
                 .when().post("/tus")
                 .then().statusCode(201)
                 .extract().header("Location");
-
         given()
                 .header("Tus-Resumable", "1.0.0")
-                .header("Upload-Offset", "0")
+                .header("Upload-Offset", 0)
                 .contentType("application/offset+octet-stream")
                 .body(data)
                 .when().patch(location)
                 .then().statusCode(204);
+        return location;
+    }
 
-        assertFalse(observer.completedEvents.isEmpty());
+    @Test
+    void uploads() {
+        String location = upload("hello".getBytes());
+
+        given().header("Tus-Resumable", "1.0.0")
+                .when().head(location)
+                .then().statusCode(200).header("Upload-Offset", "5");
     }
 }
 ----
 
-TIP: Use `@Singleton` (not `@ApplicationScoped`) for test observers to avoid CDI client proxy issues when reading fields directly.
+== Test an observer
 
-=== @TestProfile for Configuration Overrides
-
-Use `@TestProfile` to override build-time or runtime configuration for specific test classes:
-
-[source,java]
-----
-import io.quarkus.test.junit.QuarkusTestProfile;
-import java.util.Map;
-
-public class AuthEnabledProfile implements QuarkusTestProfile {
-    @Override
-    public Map<String, String> getConfigOverrides() {
-        return Map.of("quarkus.http-tus.auth-enabled", "true");
-    }
-}
-----
+The extension calls the observers of the xref:cdi-events.adoc[events] before it answers the client.
+When `upload()` returns, your observers have run, and the test can check their result:
 
 [source,java]
 ----
 @QuarkusTest
-@TestProfile(AuthEnabledProfile.class)
-class TusAuthTest {
-    // Tests run with authentication enabled
+class UploadProcessorTest {
+
+    @Inject
+    DocumentRepository documents;
+
+    @Test
+    void savesTheDocument() {
+        String location = UploadTest.upload("hello".getBytes());
+        String uploadId = location.substring(location.lastIndexOf('/') + 1);
+
+        assertTrue(documents.contains(uploadId));
+    }
 }
 ----
 
-== Custom UploadStore in Tests
+If an observer starts asynchronous work, wait for the result, for example with https://github.com/awaitility/awaitility[Awaitility].
 
-To test a custom `UploadStore` implementation, use `@Alternative @Priority(1)` with `getEnabledAlternatives()` in a test profile:
+== Test with another configuration
+
+Use a test profile to change properties for some tests. This also works for build-time properties:
 
 [source,java]
 ----
-@ApplicationScoped
-@Alternative
-public class InMemoryUploadStore implements UploadStore {
-    // Full implementation backed by ConcurrentHashMap
+@QuarkusTest
+@TestProfile(SmallUploadsTest.Profile.class)
+class SmallUploadsTest {
+
+    public static class Profile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("quarkus.http-tus.max-size", "10");
+        }
+    }
+
+    @Test
+    void refusesLargeUploads() {
+        given().header("Tus-Resumable", "1.0.0").header("Upload-Length", 11)
+                .when().post("/tus").then().statusCode(413);
+    }
 }
 ----
 
+== Test a storage backend
+
+Your store replaces the bundled one in all tests if it is a normal bean, for example with `@ApplicationScoped`.
+
+To use a store only in some tests, add `@Alternative` without `@Priority`, and enable it in a test profile:
+
 [source,java]
 ----
-public class CustomStoreProfile implements QuarkusTestProfile {
+public static class Profile implements QuarkusTestProfile {
     @Override
     public Set<Class<?>> getEnabledAlternatives() {
         return Set.of(InMemoryUploadStore.class);
@@ -158,106 +118,18 @@ public class CustomStoreProfile implements QuarkusTestProfile {
 }
 ----
 
-[source,java]
-----
-@QuarkusTest
-@TestProfile(CustomStoreProfile.class)
-class TusCustomStoreTest {
+To check that a store follows the rules of the `UploadStore` interface, see xref:storage-spi.adoc#contract-test[Run the contract test].
 
-    @Inject
-    UploadStore uploadStore;
+== Test the packaged application
 
-    @Test
-    void testInjectedStoreIsInMemory() {
-        assertInstanceOf(InMemoryUploadStore.class, uploadStore);
-    }
-}
-----
-
-TIP: A custom store needs no protocol knowledge — the extension fires `TusUploadCompletedEvent` and the other lifecycle events itself. To check that your store honours the SPI contract (staged writes, offsets, locking, concatenation), extend `AbstractUploadStoreContractTest` from the `quarkus-http-tus-tck` artifact; see xref:storage-spi.adoc#_verifying_your_store_the_contract_test[Custom Storage Backends].
-
-== @QuarkusIntegrationTest (Packaged JAR)
-
-`@QuarkusIntegrationTest` tests your extension against the *packaged* application JAR -- the same artifact you'd deploy to production. Unlike `@QuarkusTest`, CDI injection is not available; only HTTP-based tests work.
-
-=== Setting Up IT Tests
-
-Create test base classes with HTTP-only test methods, then extend them for both modes:
+With `@QuarkusIntegrationTest`, the same requests test the JAR file or the native executable.
+Such a test cannot inject beans, so it can only check the answers of the server.
 
 [source,java]
 ----
-// Base class — no @QuarkusTest, no @Inject
-abstract class TusUploadTestBase {
-
-    @Test
-    void testOptions() {
-        given().when().options("/tus")
-                .then().statusCode(204)
-                .header("Tus-Resumable", notNullValue());
-    }
-
-    // ... more HTTP-only tests
-}
-
-// Dev mode
-@QuarkusTest
-class TusUploadTest extends TusUploadTestBase {
-    // Add injection-dependent tests here
-}
-
-// Packaged JAR
 @QuarkusIntegrationTest
-class TusUploadIT extends TusUploadTestBase {
-    // Inherits all HTTP-only tests
+class UploadIT extends UploadTest {
 }
 ----
 
-=== Running IT Tests
-
-Failsafe runs the `*IT` classes against the packaged JAR in the `verify` phase:
-
-[source,bash]
-----
-mvn verify -pl integration-tests -am
-----
-
-NOTE: `@QuarkusIntegrationTest` classes cannot use `@TestProfile` — they run against the packaged app with its built-in configuration.
-
-== Native Image Testing
-
-The same `@QuarkusIntegrationTest` classes can test a GraalVM native binary. No code changes are needed. Activate the `native` profile:
-
-[source,bash]
-----
-# Requires GraalVM or Mandrel installed
-mvn verify -Dnative -pl integration-tests -am
-----
-
-This builds a native binary and runs all `*IT` test classes against it.
-
-== Manual test console
-
-`integration-tests` serves a browser console for exercising the protocol by hand. It is part of the
-test module only — it is never packaged into `quarkus-http-tus` or `quarkus-http-tus-deployment`.
-
-[source,bash]
-----
-mvn install -DskipTests -pl integration-tests -am
-mvn quarkus:dev -pl integration-tests
-# then open http://localhost:8080/
-----
-
-Each extension has its own section: core upload with pause and resume, creation-with-upload,
-creation-defer-length, checksum (valid and deliberately corrupt), concatenation via parallel partial
-uploads, expiration, termination, and live SSE progress.
-
-The point of it is the protocol log on the right. Every request the page makes is logged with its
-method, URL, status and the TUS headers that matter, so you can watch an upload resume from its real
-offset, see a corrupt checksum rejected with 460 while the offset stays put, and see partials merge
-into a final upload. That is the part automated tests assert but never show you.
-
-The page speaks TUS directly with `fetch` rather than using a client library, so nothing about the
-wire format is hidden behind an abstraction.
-
-NOTE: `application.properties` sets a 1 KB `max-chunk-size` so the tests exercise the limit. Dev mode
-overrides it via `%dev.` keys, otherwise the console would hit 413 on any real file.
+The extensions work in native executables without further configuration.

@@ -15,7 +15,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Whether SSE (Server-Sent Events) endpoints and beans are registered.
+Whether the server streams the progress of uploads with Server-Sent Events, at `/tus/events/<id>` and `/tus/progress/<id>`.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -36,7 +36,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Whether the authentication filter is registered.
+Whether uploads require an authenticated user. The user who creates an upload is then the only one who can access it. Requests without a user get status 401, except OPTIONS.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -57,7 +57,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Whether the rate limit filter is registered.
+Whether the server limits how many POST and PATCH requests each client can send. Behind a proxy, also set `quarkus.http.proxy.proxy-address-forwarding` and `quarkus.http.proxy.trusted-proxies`. Otherwise all clients share one limit.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -78,7 +78,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Whether the `X-HTTP-Method-Override` filter is registered. Required by the TUS core protocol, so enabled by default; disable it if a proxy in front of the application enforces rules based on the HTTP method.
+Whether a client can send a POST with the header `X-HTTP-Method-Override` in place of another method. The TUS protocol requires this, because some proxies do not allow PATCH and DELETE. Disable it if your application or a proxy has rules for single HTTP methods.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -99,7 +99,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Whether a readiness check for the upload store is registered when the SmallRye Health extension is present.
+Whether the readiness check of the application includes the upload store. This needs the SmallRye Health extension.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -120,7 +120,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Maximum upload size.
+The maximum size of an upload. The server refuses a larger one with status 413.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -141,9 +141,9 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Active TUS protocol extensions.
+The TUS protocol extensions that the server supports. The server announces them to clients, and refuses requests that need one that is not in the list. For example, clients cannot delete uploads if you remove `termination`.
 
-`checksum-trailer` is absent: reading HTTP request trailers needs Vert.x 5.3 (eclipse-vertx/vert.x++#++5253). Announcing it would invite clients to rely on verification that never happens.
+All extensions except `checksum`, `expiration` and `termination` need `creation`. The `concatenation-unfinished` extension also needs `concatenation`. The application does not start if the list contains any other name.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -164,7 +164,9 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Time after creation at which an upload expires and is removed, complete or not — the application is expected to have moved a finished upload on by then. Set to 0 to disable expiry (no deadline is recorded).
+The time after which the server removes an upload. It starts when the client creates the upload, and applies to complete uploads too. Move a complete upload to its destination before that.
+
+With 0, uploads do not expire. The value must not be negative.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -185,7 +187,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Supported checksum algorithms.
+The algorithms that clients can use for checksums: `sha1`, `md5` and `sha256`. The application does not start if the list contains any other name.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -206,7 +208,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Maximum requests per minute per client for rate limiting.
+The number of POST and PATCH requests that each client can send per minute, if `quarkus.http-tus.rate-limit-enabled` is `true`. Must be at least 1.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -227,7 +229,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Maximum burst size for rate limiting (initial token count).
+The number of requests that a client can send at once before the limit per minute applies. Must be at least 1.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -248,7 +250,9 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Directory for upload storage.
+The directory for the uploads. The default directory is inside the temporary directory of the operating system, so set another one in production.
+
+If the directory does not exist, it is created, and only the user who runs the application can access it. Only one application can use the directory at a time.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -269,7 +273,11 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Maximum chunk size per PATCH request.
+The maximum number of bytes in one request. The server refuses a larger request with status 413. It must not exceed `quarkus.http-tus.max-size`.
+
+Quarkus has a limit for requests too: `quarkus.http.limits.max-body-size`, with a default of `10240K`. To allow larger chunks, increase both.
+
+If the connection breaks in the middle of a chunk, the server keeps the bytes that have arrived. If the chunk has a checksum, the client must send the whole chunk again.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -290,7 +298,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Time without activity after which an incomplete upload is considered stale and eligible for cleanup. Set to 0 to disable stale upload cleanup.
+The time after the last chunk after which the server removes an incomplete upload. With 0, incomplete uploads stay until they expire. The value must not be negative.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -311,7 +319,9 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Time after which an upload lock that has seen no activity is considered abandoned and may be reclaimed. A lock is refreshed as long as bytes are flowing, so this only bounds a holder that died or stalled — set it above the longest pause a healthy client may make mid-chunk. Set to 0 to disable reclamation: a lock is then held until released. Applies to the bundled local file store.
+The time without any bytes after which another request can take over the lock of an upload. A request that has lost its lock can no longer change the upload. Set this above the longest pause that a working client makes in a chunk.
+
+With 0, a request keeps its lock until it ends. The value must not be negative. This applies to the bundled store.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -332,7 +342,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Time a held-open SSE events stream may outlive its upload's completion before the framework closes it anyway. The backstop for a consumer that called `TusSseService.holdOpen` but whose `finish` never comes — without it an abandoned pipeline would leak the sink forever. Counted from the completion event.
+The time after which the server closes an event stream that the application holds open with `TusSseService.holdOpen`. It starts when the upload is complete.
 
 
 ifdef::add-copy-button-to-env-var[]
@@ -353,7 +363,7 @@ endif::add-copy-button-to-config-props[]
 
 [.description]
 --
-Maximum number of partial uploads a single `Upload-Concat: final` request may reference. Bounds how much copying one request can schedule; without it the only ceiling is the HTTP header size limit, which is not a deliberate bound.
+The maximum number of partial uploads that a client can join in one request. Must be at least 1.
 
 
 ifdef::add-copy-button-to-env-var[]

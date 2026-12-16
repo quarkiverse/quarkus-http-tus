@@ -44,7 +44,6 @@ alt every partial locked and complete
   S --> K : final offset == length
   K -> S : discardUpload(lock of p_i) for each, under the locks still held
   K -> E : concatenationCompleted(finalId, partialIds)
-  K -> E : uploadCompleted(finalId)
   K --> R : true
 else not ready
   K --> R : false (nothing changed)

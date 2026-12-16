@@ -1,228 +1,233 @@
-= Custom Storage Backends
+= Write a Storage Backend
+:description: Implement the UploadStore interface to keep uploads in S3, a database or any other storage.
 
 include::./includes/attributes.adoc[]
 
-The extension ships with a local filesystem backend (`LocalFileUploadStore`). You can replace it with your own -- S3, GCS, Azure Blob, a database, anything -- by implementing the `UploadStore` SPI. The extension itself never depends on a storage vendor's SDK; the backend lives in your application (or your own library) and brings its own dependencies.
+The bundled store writes uploads to a local directory, and works on one node.
+To keep uploads elsewhere, or to run several nodes, implement the `UploadStore` interface.
+The extension has no dependency on the library of a storage vendor. Your application adds the one that it needs.
 
-== The store owns bytes; the framework owns the protocol
+== Understand what a store does
 
-A store persists the `UploadInfo` records it is handed, moves bytes into place, and answers simple questions about what it holds. It never validates a TUS rule, never computes a checksum, never fires an event and never builds a URL -- the extension does all of that before and after calling into the store. You can write a store knowing only your storage system, without having read the TUS specification.
+The extension handles the protocol, and the store handles the bytes.
+A store keeps the bytes and the record of each upload, and has one lock for each upload.
+It does not check the rules of TUS, compute checksums or fire events.
 
-Bytes are **streamed**. A PATCH body flows from the socket, through the extension, into your store as a backpressured `Multi<Buffer>`; it is never materialised in memory or on disk on the way. That is what lets an S3 store hand each chunk to `UploadPart` as it arrives.
+The Javadoc of `io.quarkiverse.http.tus.spi.UploadStore` describes each method:
 
-== The UploadStore Interface
-
-`io.quarkiverse.http.tus.spi.UploadStore`:
-
-[source,java]
-----
-public interface UploadStore {
-
-    // Records — the framework builds them, the store persists them
-    Uni<Optional<UploadInfo>> findUploadInfo(String id);
-    Uni<String> createUpload(UploadInfo info);            // returns an id, never a URL
-    Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info);
-
-    // Bytes — a staged write
-    Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength);
-    Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged);
-    Uni<Void> abortChunk(UploadLock lock, long offset);
-
-    // Concatenation — join sources into a final record the framework already created
-    Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks);
-
-    // Lifecycle and locking
-    Uni<Boolean> discardUpload(UploadLock lock);
-    Uni<Optional<UploadLock>> acquireLock(String id);     // empty if someone else holds it
-    Uni<Void> releaseLock(UploadLock lock);
-
-    // Maintenance
-    Uni<List<String>> cleanupExpiredUploads();
-    default Uni<Void> cleanupStaleLocks() { return Uni.createFrom().voidItem(); }
-    default Uni<List<String>> cleanupStaleUploads(Duration inactivity) { return Uni.createFrom().item(List.of()); }
-    default Uni<Integer> cleanupOrphanFiles() { return Uni.createFrom().item(0); }
-}
-----
-
-=== Why writes are staged
-
-The checksum extension requires that a chunk with a bad `Upload-Checksum` be answered with `460` and the upload's offset **unchanged** -- the bytes must not count. When bytes stream, the digest is only known once the last byte has already reached storage. So a write happens in two steps:
-
-. `stageChunk` streams the bytes into place at `offset` but must **not** advance the upload's offset. `findUploadInfo` between stage and commit shows the old offset.
-. `commitChunk` makes them part of the upload (offset becomes `offset + bytesStaged`, `lastActivity` is stamped, the record is persisted); or `abortChunk` discards them and leaves the upload exactly as it was.
-
-The framework holds the upload's lock around the whole sequence, computes the digest as the bytes pass through, and decides commit or abort. Your store never sees a checksum, and it gets correct checksum behaviour for every algorithm for free.
-
+[cols="1,2"]
 |===
-| | `stageChunk` | `commitChunk` | `abortChunk`
+| Methods | Purpose
+
+| `findUploadInfo`, `createUpload`, `updateUploadInfo`
+| Keep the records. The extension creates and changes the `UploadInfo`, and the store saves it.
+
+| `stageChunk`, `commitChunk`, `abortChunk`
+| Write the bytes, in two steps
+
+| `concatenate`
+| Join partial uploads into a final one
+
+| `discardUpload`
+| Delete the bytes and the record
+
+| `acquireLock`, `releaseLock`
+| Make sure that one request at a time changes an upload
+
+| `cleanupExpiredUploads`, `cleanupStaleUploads`, `cleanupStaleLocks`, `cleanupOrphanFiles`
+| Remove what nobody needs. The extension calls these methods on a schedule.
+|===
+
+[#staged-writes]
+=== Staged writes
+
+The extension knows whether a checksum is correct only after the last byte. By then, the bytes are already in the store.
+Therefore, a write has two steps:
+
+. `stageChunk` writes the bytes, but does not change the offset of the upload.
+. `commitChunk` moves the offset, so that the bytes become part of the upload. If something is wrong, the extension calls `abortChunk` instead, and the store removes the bytes.
+
+[cols="1,2,2,2"]
+|===
+| Storage | `stageChunk` | `commitChunk` | `abortChunk`
 
 | Local file
-| write at `offset`
-| set offset, persist record
-| truncate the file back to `offset`
+| Write the bytes at the offset
+| Cut the file after the chunk, and save the new offset
+| Cut the file at the old offset
 
-| S3 multipart
-| `UploadPart` (needs `expectedLength`)
-| record the part's ETag
-| drop the part
-
-| Another TUS server, buffered
-| collect the chunk in memory
-| `PATCH` it downstream
-| drop the buffer
-
-| Another TUS server, pass-through
-| `PATCH` the bytes downstream as they arrive
-| record the new remote offset
-| cannot un-send: `DELETE` the remote upload and re-create it (see below)
+| S3 multipart upload
+| Upload a part
+| Save the ETag of the part
+| Forget the part
 |===
 
-`expectedLength` is the declared chunk length, or `-1` when there is none (chunked transfer encoding, or a length-less HTTP/2 body). The framework never stages a chunk it knows to be empty; a length-less body that turns out to be empty is staged as zero bytes and then aborted, not committed.
+The `expectedLength` is the length that the client has declared, or `-1`.
+The stream can be shorter. If the client goes away, the extension commits xref:deployment.adoc#interrupted-chunks[the bytes that have arrived]. Return the number of bytes that you have staged.
 
-=== Locks carry a token
+=== Locks
 
-`acquireLock` returns an `UploadLock`: the upload's ID and a token that is different for every acquisition. The extension hands it back to each method that changes the upload.
+The extension takes the lock of an upload before it changes the upload.
+`acquireLock` returns an `UploadLock` with the ID of the upload and a token. Each lock has another token.
 
-A store that expires locks needs the token. Suppose that request A stalls, and the store gives its lock to request B. A does not know that. When A continues, it commits, aborts or releases, and with only an ID the store could not tell A from B. With the token it can:
+The token is necessary if your locks can expire.
+Suppose that request A stalls, its lock expires, and request B gets the lock. Then A continues.
+The token of A is no longer the current one, so the store refuses what A wants to change.
 
-* An operation with a lock that is not the upload's current one changes nothing and fails with `UploadLockLostException`. The extension answers the client with `423`.
-* `releaseLock` with such a lock does nothing.
+* If the lock is not the current one, change nothing, and fail with `UploadLockLostException`.
+* `releaseLock` does nothing in that case.
+* In a database, make the token a condition of the statement, for example `UPDATE ... WHERE id = ? AND lock_token = ?`.
+* While bytes arrive, extend the lock. A slow client can need a long time for a chunk.
 
-`UploadLock.create(id)` makes a lock with a random token. Two locks are equal if the ID and the token are equal. In memory, a `Map<String, UploadLock>` with `putIfAbsent(id, lock)` and `remove(id, lock)` is a complete implementation. In a database or in Redis, store the token and make it a condition of the write, for example `UPDATE ... WHERE id = ? AND lock_token = ?`.
+If your locks cannot expire, a `ConcurrentHashMap` with `putIfAbsent(id, lock)` and `remove(id, lock)` is enough.
 
-=== Contract in brief
+== Start with a simple store
 
-* `stageChunk` at an offset that is not the upload's current one must fail with `OffsetMismatchException`. The framework has already validated it under the lock; a mismatch here means a request raced past validation, and writing there would overwrite acknowledged bytes.
-* Anything asked about an unknown id: `findUploadInfo` returns empty, `updateUploadInfo` is a no-op, `stageChunk`/`concatenate` fail with `UploadNotFoundException`, `discardUpload` returns `false`.
-* `abortChunk` is idempotent and safe to call when nothing was staged or when staging itself failed.
-* `concatenate(finalLock, sourceLocks)` fills a final upload the framework already created with `isFinalConcat=true` and `partialIds`; on success set its offset to its length, clear `isFinalConcat` and `partialIds`, persist. Leave the sources alone -- the framework discards them.
-* `discardUpload` just deletes: the framework holds the upload's lock whenever it calls it (DELETE takes the lock; a finished concatenation discards its partials under the locks it already holds), so the store only checks it there. Your own cleanup (`cleanupExpiredUploads` and the hooks) must take the lock before deleting, so that it never removes an upload underneath an in-flight write.
-* A failure of `stageChunk` -- unknown id, stale offset, or a failure that came down the body stream (client gone, limit crossed) -- is a failure of the returned `Uni`, propagated as-is; never a synchronous throw, never wrapped. The framework decides the response from the failure's type. After the framework's `abortChunk`, the upload is exactly as it was.
-* The lock is held for the whole of `stageChunk`, i.e. for as long as the client takes to send the chunk. A store that expires abandoned locks must treat a lock as live while bytes are flowing (the bundled store refreshes it on every buffer) and give it a timeout longer than any pause a healthy client may make mid-chunk -- see `quarkus.http-tus.lock-timeout`.
-* The extension creates the store at application startup, on the main thread. Check your configuration and load your records in `@PostConstruct`: a failure there stops the application from starting.
-* Every method is subscribed to on a Vert.x event loop: do not block in any of them. Use your backend's asynchronous client, or push blocking work onto a worker (`vertx.executeBlocking(...)`, `uni.runSubscriptionOn(Infrastructure.getDefaultWorkerPool())`). Records that live in memory just return `Uni.createFrom().item(...)`; records that live in a database or another service can be a round trip, so a store needs no local index. (`BufferingUploadStore` runs your `appendBytes` on a worker for exactly this reason.)
-* `createUpload` returns an **id**. It is the last segment of the `Location` the extension builds, so it consists of at most 255 letters, digits and `-`, `_`, `.`, `~`, and starts with a letter, a digit, `-` or `_`. It does not have to be a UUID. Clients can ask for any ID of that form, so `findUploadInfo` returns empty for one that your store would never create.
+If one chunk for each running upload fits in memory, extend `BufferingUploadStore`. It stages the bytes in memory, and calls your `appendBytes` method when it commits them.
 
-The contract test below checks these rules, except what cannot be seen from outside: that no method blocks, that a lock stays live while bytes are flowing, and that locks are shared between nodes.
-
-== Implementing a Custom Backend
-
-Provide a CDI bean implementing `UploadStore`. `LocalFileUploadStore` is a CDI `@Reserve`, so a plain `@ApplicationScoped` implementation replaces it by merely existing -- no `@Alternative` or `@Priority` is needed for a production replacement, though both still work as before. For test-only stores that must not replace the bundled one in every test, annotate the bean `@Alternative` (without `@Priority`) and enable it per test via `QuarkusTestProfile.getEnabledAlternatives()` (see xref:testing.adoc[Testing]).
-
-=== The easy way: `BufferingUploadStore`
-
-If your backend appends whole byte arrays and you do not mind holding one chunk per in-flight upload in memory, extend `io.quarkiverse.http.tus.spi.BufferingUploadStore`. It implements the staged write for you -- `stageChunk` collects the stream, `commitChunk` calls your `appendBytes` and advances the record, `abortChunk` drops the buffer -- so you implement only the record methods, `appendBytes`, `concatenate`, `discardUpload`, the lock pair and `cleanupExpiredUploads`:
+This example keeps everything in memory. For a real store, replace the maps with calls to your storage.
 
 [source,java]
 ----
 @ApplicationScoped
-public class MyStore extends BufferingUploadStore {
+public class MyUploadStore extends BufferingUploadStore {
 
     private final Map<String, UploadInfo> records = new ConcurrentHashMap<>();
+    private final Map<String, byte[]> contents = new ConcurrentHashMap<>();
     private final Map<String, UploadLock> locks = new ConcurrentHashMap<>();
 
-    @Override public Uni<Optional<UploadInfo>> findUploadInfo(String id) { return Uni.createFrom().item(Optional.ofNullable(records.get(id))); }
-    @Override public Uni<String> createUpload(UploadInfo info) { String id = UUID.randomUUID().toString(); records.put(id, info); return Uni.createFrom().item(id); }
-    @Override public Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info) { if (records.containsKey(lock.uploadId())) { requireHeld(lock); records.put(lock.uploadId(), info); } return Uni.createFrom().voidItem(); }
-
-    @Override protected void appendBytes(UploadLock lock, long offset, byte[] data) { requireHeld(lock); /* write at offset, over whatever is there; runs on a worker */ }
-    @Override public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) { /* join, then mark the final upload complete */ }
-
-    @Override public Uni<Boolean> discardUpload(UploadLock lock) { /* remove bytes + record */ }
-    @Override public Uni<Optional<UploadLock>> acquireLock(String id) {
-        UploadLock lock = UploadLock.create(id);
-        return Uni.createFrom().item(locks.putIfAbsent(id, lock) == null ? Optional.of(lock) : Optional.empty());
+    @Override
+    public Uni<Optional<UploadInfo>> findUploadInfo(String id) {
+        return Uni.createFrom().item(Optional.ofNullable(records.get(id)));
     }
-    @Override public Uni<Void> releaseLock(UploadLock lock) { locks.remove(lock.uploadId(), lock); return Uni.createFrom().voidItem(); }
-
-    private void requireHeld(UploadLock lock) {
-        if (!lock.equals(locks.get(lock.uploadId()))) {
-            throw new UploadLockLostException(lock);
-        }
-    }
-
-    @Override public Uni<List<String>> cleanupExpiredUploads() { /* remove records whose expiresAt is past */ }
-}
-----
-
-The in-memory store used by the extension's own test suite is exactly this, in about a hundred lines, and injects nothing.
-
-=== The streaming way: an S3 sketch
-
-A complete, working version of this sketch — `S3UploadStore` in the extension's `integration-tests` module — runs the SPI contract test and a 400 MB upload against an S3 server (set `TUS_S3_ENDPOINT`). It cuts the body into 5 MB multipart parts as the bytes arrive and keeps only the sub-part tail between commits, so a 400 MB chunk goes through a 512 MB JVM holding one part at a time. It is a sample to copy, not a published artifact: the extension ships no vendor SDK.
-
-
-[source,java]
-----
-@ApplicationScoped
-public class S3UploadStore implements UploadStore {
-
-    @Inject S3AsyncClient s3;   // your dependency, not the extension's
 
     @Override
-    public Uni<Long> stageChunk(UploadLock lock, long offset, Multi<Buffer> data, long expectedLength) {
-        String id = lock.uploadId();
-        return findUploadInfo(id).chain(found -> {
-            UploadInfo info = found.orElse(null);
-            if (info == null) {   // failures are failures of the Uni, never synchronous throws
-                return Uni.createFrom().failure(new UploadNotFoundException(id));
+    public Uni<String> createUpload(UploadInfo info) {
+        String id = UUID.randomUUID().toString();
+        contents.put(id, new byte[0]);
+        records.put(id, info);
+        return Uni.createFrom().item(id);
+    }
+
+    @Override
+    public Uni<Void> updateUploadInfo(UploadLock lock, UploadInfo info) {
+        return Uni.createFrom().item(() -> {
+            if (records.containsKey(lock.uploadId())) {
+                requireCurrent(lock);
+                records.put(lock.uploadId(), info);
             }
-            if (offset != info.getOffset()) {
-                return Uni.createFrom().failure(new OffsetMismatchException("stale offset", info.getOffset()));
-            }
-            // S3 needs a content length per part; expectedLength is -1 for chunked bodies, in
-            // which case a real store would fall back to buffering that one chunk.
-            AsyncRequestBody body = AsyncRequestBody.fromPublisher(
-                    AdaptersToReactiveStreams.publisher(data.map(b -> java.nio.ByteBuffer.wrap(b.getBytes()))));
-            return Uni.createFrom()
-                    .completionStage(() -> s3.uploadPart(uploadPartRequest(id, offset, expectedLength), body))
-                    .invoke(resp -> rememberPendingEtag(id, offset, resp.eTag()))
-                    .replaceWith(expectedLength);
+            return null;
         });
     }
 
+    // Runs on a worker thread, so it can block.
     @Override
-    public Uni<Void> commitChunk(UploadLock lock, long offset, long bytesStaged) {
-        // Check the lock.
-        // Record the ETag against the part number, advance the offset, persist the record.
-    }
-
-    @Override
-    public Uni<Void> abortChunk(UploadLock lock, long offset) {
-        // Forget the pending ETag; the orphaned part is dropped when the multipart upload completes or aborts.
+    protected void appendBytes(UploadLock lock, long offset, byte[] data) {
+        requireCurrent(lock);
+        byte[] content = Arrays.copyOf(contents.get(lock.uploadId()), (int) offset + data.length);
+        System.arraycopy(data, 0, content, (int) offset, data.length);
+        contents.put(lock.uploadId(), content);
     }
 
     @Override
     public Uni<Void> concatenate(UploadLock finalLock, List<UploadLock> sourceLocks) {
-        // UploadPartCopy each source into the final upload's multipart upload, then complete it.
+        return Uni.createFrom().item(() -> {
+            UploadInfo info = records.get(finalLock.uploadId());
+            if (info == null) {
+                throw new UploadNotFoundException(finalLock.uploadId());
+            }
+            ByteArrayOutputStream joined = new ByteArrayOutputStream();
+            for (UploadLock source : sourceLocks) {
+                if (!records.containsKey(source.uploadId())) {
+                    throw new UploadNotFoundException(source.uploadId());
+                }
+                requireCurrent(source);
+                joined.writeBytes(contents.get(source.uploadId()));
+            }
+            requireCurrent(finalLock);
+            contents.put(finalLock.uploadId(), joined.toByteArray());
+            info.setOffset(info.getEntityLength());
+            info.setFinalConcat(false);
+            info.setPartialIds(null);
+            return null;
+        });
     }
 
-    // records, discard, locks, cleanup ...
+    @Override
+    public Uni<Boolean> discardUpload(UploadLock lock) {
+        return Uni.createFrom().item(() -> {
+            if (!records.containsKey(lock.uploadId())) {
+                return false;
+            }
+            requireCurrent(lock);
+            contents.remove(lock.uploadId());
+            return records.remove(lock.uploadId()) != null;
+        });
+    }
+
+    @Override
+    public Uni<Optional<UploadLock>> acquireLock(String id) {
+        UploadLock lock = UploadLock.create(id);
+        return Uni.createFrom().item(locks.putIfAbsent(id, lock) == null ? Optional.of(lock) : Optional.empty());
+    }
+
+    @Override
+    public Uni<Void> releaseLock(UploadLock lock) {
+        locks.remove(lock.uploadId(), lock);
+        return Uni.createFrom().voidItem();
+    }
+
+    @Override
+    public Uni<List<String>> cleanupExpiredUploads() {
+        List<String> expired = records.entrySet().stream()
+                .filter(e -> e.getValue().getExpiresAt() != null && e.getValue().getExpiresAt().isBefore(Instant.now()))
+                .map(Map.Entry::getKey).toList();
+        return Multi.createFrom().iterable(expired)
+                .onItem().transformToUniAndConcatenate(this::discardIfFree)
+                .collect().asList();
+    }
+
+    private Uni<String> discardIfFree(String id) {
+        return acquireLock(id).chain(lock -> lock.isEmpty()
+                ? Uni.createFrom().nullItem()
+                : discardUpload(lock.get()).eventually(() -> releaseLock(lock.get())).replaceWith(id));
+    }
+
+    private void requireCurrent(UploadLock lock) {
+        if (!lock.equals(locks.get(lock.uploadId()))) {
+            throw new UploadLockLostException(lock);
+        }
+    }
 }
 ----
 
-For a clustered deployment, back `acquireLock`/`releaseLock` with something shared (a database row, Redis). The lock is what serialises concurrent PATCHes to one upload; the bundled store's is per process.
+Because the class is a bean, it replaces the bundled store. You do not need `@Alternative` or `@Priority`.
 
-[#relaying-to-another-tus-server]
-=== Relaying to another TUS server
+== Stream the bytes
 
-A store can forward what it receives to a second TUS server -- a downstream service, a different storage tier -- using the xref:client.adoc[client extension]. The extension ships no such store on purpose; it ships the primitives, and this section is about the one place where the two protocols do not line up.
+To keep less than a chunk in memory, implement `UploadStore`, and write the buffers of `data` in `stageChunk` as they arrive.
 
-A TUS server's offset only moves forward. Once bytes have been `PATCH`ed downstream they are part of that upload, and there is no request that takes them back. `abortChunk`, however, must leave the upload *exactly as it was*: the framework calls it whenever a chunk fails its `Upload-Checksum`, and also when the client disconnects mid-chunk. So a store that forwards bytes while they stream has nothing cheap to do on abort. There are two honest designs:
+The https://github.com/quarkiverse/quarkus-http-tus/blob/main/integration-tests/src/test/java/io/quarkiverse/http/tus/it/S3UploadStore.java[S3UploadStore] in the tests of the extension is an example.
+It sends the bytes to S3 in parts of 5 MB, and keeps one part in memory. It is an example to start from, not a part of the extension.
 
-Buffered::
-Extend `BufferingUploadStore` and forward the whole chunk from `appendBytes`. Staging is the buffer; commit is the downstream `PATCH`; abort drops the buffer and the downstream server never saw the bytes. Simple and exact, at the cost of holding one chunk per in-flight upload in memory -- bound it with `quarkus.http-tus.max-chunk-size`.
+== Follow the rules
 
-Pass-through::
-Stream into the downstream `PATCH` from `stageChunk` (`TusProtocolClient.patch` takes the same `Multi<Buffer>`), record the offset the downstream server returns in `commitChunk`, and in `abortChunk` `terminate()` the downstream upload, `create()` a fresh one and replay any already-committed bytes into it -- which means keeping a copy of them, or accepting that an abort restarts the upload from zero on the client's next `HEAD`. Nothing is materialised on the relay while things go well; the price is paid on abort. Note that a downstream server's own checksum check does not help here: the framework has already streamed the bytes before it knows the digest, and it is the *upstream* client's checksum the framework verifies.
+* Do not block, because the extension calls the store on an event loop. Use the asynchronous client of your storage, or `vertx.executeBlocking`.
+* Return failures through the `Uni`. Do not throw them.
+* If the stream of bytes fails, pass on the failure as it is. The extension chooses the status code from its type.
+* If the offset in `stageChunk` is not the offset of the upload, fail with `OffsetMismatchException`.
+* If an upload does not exist, `findUploadInfo` returns an empty value, `updateUploadInfo` does nothing, and `discardUpload` returns `false`. `stageChunk` and `concatenate` fail with `UploadNotFoundException`.
+* `abortChunk` must work if nothing was staged, and if you call it twice.
+* Take the lock of an upload before your cleanup methods delete it.
+* Create IDs that can be part of a URL. An ID has up to 255 letters, digits, `-`, `_`, `.` and `~`, and does not start with `.` or `~`. A client can ask for any such ID.
+* Check the configuration of the store in a `@PostConstruct` method. The extension creates the store when the application starts, so a failure stops the start.
 
-Either way, `findUploadInfo` is yours to answer. Keep a local record and reconcile it against `TusProtocolClient.offset()` when they disagree, rather than round-tripping to the downstream server on every `HEAD`; the lock rules above still apply, so a reconciliation that moves the offset must happen under the upload's lock.
+If your store cannot follow one of these rules, see xref:configuration.adoc#extensions-and-your-store[Match the extensions to your store].
 
-If neither design suits, do not advertise `checksum`: a store that cannot honour `abortChunk` cannot honour a `460` either. See xref:configuration.adoc#extensions-and-your-store[the note on extensions] for what each one asks of the store.
+[#contract-test]
+== Run the contract test
 
-== Verifying your store: the contract test
-
-The `io.quarkiverse.http.tus:quarkus-http-tus-tck` artifact contains `AbstractUploadStoreContractTest`, an abstract JUnit class that checks a store against the rules above. Add it to your test classpath and extend it:
+The `quarkus-http-tus-tck` artifact has a test class that checks these rules:
 
 [source,xml,subs="attributes+"]
 ----
@@ -237,7 +242,7 @@ The `io.quarkiverse.http.tus:quarkus-http-tus-tck` artifact contains `AbstractUp
 [source,java]
 ----
 @QuarkusTest
-class MyStoreContractTest extends AbstractUploadStoreContractTest {
+class MyUploadStoreTest extends AbstractUploadStoreContractTest {
 
     @Inject
     UploadStore store;
@@ -247,33 +252,34 @@ class MyStoreContractTest extends AbstractUploadStoreContractTest {
         return store;
     }
 
-    // Optional: lets the content assertions run. Without it only offsets are checked,
-    // because the SPI has no read API.
+    // Optional. Without it, the test does not compare the stored bytes.
     @Override
     protected Optional<byte[]> readBytes(String id) {
-        return Optional.ofNullable(myStorage.get(id));
+        return Optional.ofNullable(myStorage.read(id));
     }
 }
 ----
 
-The tests cover record round-trips, the form of the IDs, stage-does-not-advance, commit-advances-exactly, abort-leaves-nothing, stale-offset rejection, unknown-id behaviour, multi-buffer, zero-length and failing-stream stages, concatenation and its retry, discard under the caller's lock, lock exclusivity, operations with a lost lock, and expiry cleanup that leaves locked uploads alone. The local file store and the S3 sample pass it. Override `timeout()` if your backend needs more than 10 seconds for one call.
+If one call to your storage can take more than 10 seconds, override `timeout()`.
 
-== Default Local File Store
+The test cannot check three things:
 
-The built-in `LocalFileUploadStore` stores upload data as files on disk:
+* No method blocks.
+* A lock does not expire while bytes arrive.
+* All nodes see the same locks.
 
-* Each upload is a file named `{uploadId}` in the configured directory, with a `{uploadId}.meta` JSON sidecar holding its record
-* Chunks are written with Vert.x asynchronous file I/O; `abortChunk` truncates the file back to the staged offset
-* Concatenation pipes the source files into the final one without blocking the event loop
-* Locks are in-memory (single-node only)
+[#relaying-to-another-tus-server]
+== Send the bytes to another TUS server
 
-Configure the storage directory:
+A store can send the bytes to another TUS server with the xref:client.adoc[client extension].
+There is one problem. A TUS server never moves an offset back, but `abortChunk` must remove bytes.
 
-[source,properties]
-----
-quarkus.http-tus.store.local.upload-dir=/var/data/uploads
-----
+Choose one of these solutions:
 
-The directory is created automatically at startup if it does not exist. Only one application can use it at a time: records and locks are in memory, so two would overwrite each other's chunks. The store locks the directory, and a second process that is configured with it fails to start.
+Keep each chunk in memory::
+Extend `BufferingUploadStore`, and send the chunk in `appendBytes`. The other server gets a chunk only after the extension has checked it. This is the simple solution. Limit the memory with `quarkus.http-tus.max-chunk-size`.
 
-NOTE: The default local store is designed for single-node deployments. For clustered environments, implement a custom `UploadStore` with distributed locking (e.g., database-backed or Redis-backed).
+Send the bytes as they arrive::
+Call `TusProtocolClient.patch` in `stageChunk`. In `abortChunk`, delete the upload on the other server, create a new one, and send the committed bytes again. For this, you need a copy of these bytes.
+
+In both cases, keep the records in your application. Do not ask the other server for the offset on each request.
