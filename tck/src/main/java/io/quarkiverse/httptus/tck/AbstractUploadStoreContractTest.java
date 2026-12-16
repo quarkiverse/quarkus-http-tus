@@ -12,10 +12,10 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.OffsetMismatchException;
-import io.quarkiverse.httptus.runtime.spi.UploadNotFoundException;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadNotFoundException;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.buffer.Buffer;

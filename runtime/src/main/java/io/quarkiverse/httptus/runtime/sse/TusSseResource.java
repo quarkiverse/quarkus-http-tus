@@ -19,8 +19,8 @@ import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.runtime.TusUploadAuthorizer;
 import io.quarkiverse.httptus.runtime.TusUtils;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.Vertx;
 
@@ -33,7 +33,7 @@ public class TusSseResource {
     boolean sseEnabled;
 
     @Inject
-    TusSseService sseService;
+    TusSseStreams sseService;
 
     @Inject
     UploadStore uploadStore;

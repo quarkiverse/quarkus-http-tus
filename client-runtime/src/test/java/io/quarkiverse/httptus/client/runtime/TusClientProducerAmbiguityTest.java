@@ -28,7 +28,7 @@ class TusClientProducerAmbiguityTest {
      * Guards the ambiguous branch itself. Fails if the method is changed to return null
      * unconditionally (which would make the producer silently proceed to
      * {@code customizers.get()} and throw CDI's own ambiguity exception instead of a clear,
-     * named {@link io.quarkiverse.httptus.client.runtime.error.TusClientException}).
+     * named {@link io.quarkiverse.httptus.client.error.TusClientException}).
      */
     @Test
     void ambiguousNamesTheProblem() {

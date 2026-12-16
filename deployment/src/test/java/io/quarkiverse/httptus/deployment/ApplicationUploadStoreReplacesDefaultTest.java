@@ -11,8 +11,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.QuarkusExtensionTest;
 import io.smallrye.mutiny.Multi;

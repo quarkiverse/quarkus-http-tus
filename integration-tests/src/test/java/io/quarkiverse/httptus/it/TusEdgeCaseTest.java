@@ -22,9 +22,9 @@ import org.junit.jupiter.api.Test;
 
 import io.quarkiverse.httptus.runtime.UploadProgressService;
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.OffsetMismatchException;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkiverse.httptus.runtime.store.LocalFileUploadStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.smallrye.mutiny.Multi;

@@ -133,7 +133,7 @@ The extension fires CDI events at each lifecycle point. Observe them in your app
 ----
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.httptus.runtime.event.*;
+import io.quarkiverse.httptus.event.*;
 
 @ApplicationScoped
 public class UploadEventHandler {

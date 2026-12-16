@@ -1,5 +1,6 @@
 package io.quarkiverse.httptus.runtime;
 
+import io.quarkiverse.httptus.TusMetadata;
 import static jakarta.ws.rs.core.Response.Status.*;
 
 import java.security.MessageDigest;
@@ -24,10 +25,10 @@ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.OffsetMismatchException;
-import io.quarkiverse.httptus.runtime.spi.UploadNotFoundException;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadNotFoundException;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.infrastructure.Infrastructure;
@@ -221,7 +222,7 @@ public class TusUploadResource {
         boolean isDeferredLength = uploadDeferLength != null && uploadDeferLength == 1;
         String currentUserId = getCurrentUserId(securityContext);
 
-        if (uploadMetadata != null && TusUtils.parseMetadata(uploadMetadata).isEmpty()) {
+        if (uploadMetadata != null && TusMetadata.parse(uploadMetadata).isEmpty()) {
             return Uni.createFrom().item(tus(BAD_REQUEST).entity("Invalid Upload-Metadata header").build());
         }
 

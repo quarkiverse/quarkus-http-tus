@@ -9,7 +9,7 @@ import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
 import io.quarkiverse.httptus.runtime.ratelimit.TusRateLimitService;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkus.scheduler.Scheduled;
 
 @ApplicationScoped

@@ -2,7 +2,7 @@ package io.quarkiverse.httptus.it;
 
 import jakarta.inject.Inject;
 
-import io.quarkiverse.httptus.client.runtime.TusClient;
+import io.quarkiverse.httptus.client.TusClient;
 import io.quarkus.test.junit.QuarkusTest;
 
 @QuarkusTest

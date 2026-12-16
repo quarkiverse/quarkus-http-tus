@@ -3,7 +3,7 @@ package io.quarkiverse.httptus.runtime;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.runtime.StartupEvent;
 

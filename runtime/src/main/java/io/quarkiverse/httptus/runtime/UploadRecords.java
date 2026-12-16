@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadInfo;
 
 /**
  * Builds the {@link UploadInfo} records the framework hands to the store. Everything a record

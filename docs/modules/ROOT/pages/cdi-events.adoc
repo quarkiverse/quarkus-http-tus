@@ -6,7 +6,7 @@ The extension fires CDI events at each TUS upload lifecycle point. Your applicat
 
 == Event Types
 
-All events are Java records in the `io.quarkiverse.httptus.runtime.event` package.
+All events are Java records in the `io.quarkiverse.httptus.event` package.
 
 === TusUploadCreatedEvent
 
@@ -141,7 +141,7 @@ Use standard CDI `@Observes` to handle events:
 ----
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.httptus.runtime.event.*;
+import io.quarkiverse.httptus.event.*;
 
 @ApplicationScoped
 public class UploadProcessor {

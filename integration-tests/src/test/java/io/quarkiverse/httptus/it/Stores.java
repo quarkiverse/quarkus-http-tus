@@ -3,8 +3,8 @@ package io.quarkiverse.httptus.it;
 import java.time.Duration;
 import java.util.Optional;
 
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.smallrye.mutiny.Uni;
 
 /**

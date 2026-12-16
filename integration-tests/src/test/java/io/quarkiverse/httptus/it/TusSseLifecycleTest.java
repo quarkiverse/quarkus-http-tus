@@ -16,9 +16,9 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import io.quarkiverse.httptus.runtime.UploadExpirationScheduler;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
-import io.quarkiverse.httptus.runtime.sse.TusSseService;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.UploadStore;
+import io.quarkiverse.httptus.sse.TusSseService;
 import io.quarkus.test.junit.QuarkusTest;
 
 /**

@@ -1,5 +1,7 @@
 package io.quarkiverse.httptus.client.runtime;
 
+import io.quarkiverse.httptus.client.TusUploadRequest;
+import io.quarkiverse.httptus.client.TusClientOptions;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,7 +15,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import io.quarkiverse.httptus.client.runtime.config.TusClientRuntimeConfig;
-import io.quarkiverse.httptus.client.runtime.source.UploadSource;
+import io.quarkiverse.httptus.client.source.UploadSource;
 import io.smallrye.mutiny.Multi;
 import io.vertx.core.buffer.Buffer;
 

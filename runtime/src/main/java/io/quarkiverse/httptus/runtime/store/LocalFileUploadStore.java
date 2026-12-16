@@ -26,11 +26,11 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
-import io.quarkiverse.httptus.runtime.spi.OffsetMismatchException;
-import io.quarkiverse.httptus.runtime.spi.UploadNotFoundException;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
-import io.quarkiverse.httptus.runtime.spi.UploadStoreException;
+import io.quarkiverse.httptus.spi.UploadInfo;
+import io.quarkiverse.httptus.spi.OffsetMismatchException;
+import io.quarkiverse.httptus.spi.UploadNotFoundException;
+import io.quarkiverse.httptus.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadStoreException;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.buffer.Buffer;

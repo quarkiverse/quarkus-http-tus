@@ -1,5 +1,9 @@
 package io.quarkiverse.httptus.client.runtime;
 
+import io.quarkiverse.httptus.client.TusRequestCustomizer;
+import io.quarkiverse.httptus.client.TusHttpClientCustomizer;
+import io.quarkiverse.httptus.client.TusClientOptions;
+import io.quarkiverse.httptus.client.TusClient;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Disposes;
@@ -56,7 +60,11 @@ public class TusClientProducer {
      * instead of the first upload.
      */
     void validateConfig(@Observes StartupEvent event, TusClientRuntimeConfig config) {
-        TusClientOptions.validateChunkSize(config.chunkSize(), "quarkus.http-tus.client.chunk-size");
+        try {
+            TusClientOptions.builder("http://localhost").chunkSize(config.chunkSize()).build();
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid quarkus.http-tus.client.chunk-size: " + e.getMessage(), e);
+        }
     }
 
     @Produces

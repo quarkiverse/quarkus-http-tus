@@ -7,14 +7,14 @@ import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
-import io.quarkiverse.httptus.runtime.event.TusChunkReceivedEvent;
-import io.quarkiverse.httptus.runtime.event.TusConcatenationCompletedEvent;
-import io.quarkiverse.httptus.runtime.event.TusUploadCompletedEvent;
-import io.quarkiverse.httptus.runtime.event.TusUploadCreatedEvent;
-import io.quarkiverse.httptus.runtime.event.TusUploadTerminatedEvent;
-import io.quarkiverse.httptus.runtime.model.UploadInfo;
+import io.quarkiverse.httptus.event.TusChunkReceivedEvent;
+import io.quarkiverse.httptus.event.TusConcatenationCompletedEvent;
+import io.quarkiverse.httptus.event.TusUploadCompletedEvent;
+import io.quarkiverse.httptus.event.TusUploadCreatedEvent;
+import io.quarkiverse.httptus.event.TusUploadTerminatedEvent;
+import io.quarkiverse.httptus.spi.UploadInfo;
 import io.quarkiverse.httptus.runtime.model.UploadProgress;
-import io.quarkiverse.httptus.runtime.sse.TusSseService;
+import io.quarkiverse.httptus.runtime.sse.TusSseStreams;
 
 /**
  * Everything the extension tells the outside world about an upload: the CDI lifecycle events,
@@ -31,7 +31,7 @@ public class UploadEvents {
     UploadProgressService uploadProgressService;
 
     @Inject
-    Instance<TusSseService> sseServiceInstance;
+    Instance<TusSseStreams> sseServiceInstance;
 
     @Inject
     Event<TusUploadCreatedEvent> uploadCreatedEvent;
@@ -115,7 +115,7 @@ public class UploadEvents {
     public void uploadDiscarded(String uploadId) {
         uploadProgressService.finishUpload(uploadId);
         if (sseServiceInstance.isResolvable()) {
-            TusSseService sse = sseServiceInstance.get();
+            TusSseStreams sse = sseServiceInstance.get();
             sse.unregister(uploadId);
             sse.onUploadDiscarded(uploadId);
         }

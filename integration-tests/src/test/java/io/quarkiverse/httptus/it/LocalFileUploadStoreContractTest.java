@@ -12,7 +12,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import io.quarkiverse.httptus.runtime.config.TusRuntimeConfig;
-import io.quarkiverse.httptus.runtime.spi.UploadStore;
+import io.quarkiverse.httptus.spi.UploadStore;
 import io.quarkiverse.httptus.runtime.store.LocalFileUploadStore;
 import io.quarkiverse.httptus.tck.AbstractUploadStoreContractTest;
 import io.quarkus.test.junit.QuarkusTest;

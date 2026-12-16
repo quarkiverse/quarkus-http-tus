@@ -3,8 +3,8 @@ package io.quarkiverse.httptus.it;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 
-import io.quarkiverse.httptus.client.runtime.TusClient;
-import io.quarkiverse.httptus.client.runtime.TusClientOptions;
+import io.quarkiverse.httptus.client.TusClient;
+import io.quarkiverse.httptus.client.TusClientOptions;
 import io.quarkus.test.junit.QuarkusIntegrationTest;
 import io.restassured.RestAssured;
 import io.vertx.core.Vertx;
