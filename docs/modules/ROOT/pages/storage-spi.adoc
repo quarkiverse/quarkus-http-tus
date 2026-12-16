@@ -12,7 +12,7 @@ Bytes are **streamed**. A PATCH body flows from the socket, through the extensio
 
 == The UploadStore Interface
 
-`io.quarkiverse.httptus.spi.UploadStore`:
+`io.quarkiverse.http.tus.spi.UploadStore`:
 
 [source,java]
 ----
@@ -100,7 +100,7 @@ Provide a CDI bean implementing `UploadStore`. `LocalFileUploadStore` is a CDI `
 
 === The easy way: `BufferingUploadStore`
 
-If your backend appends whole byte arrays and you do not mind holding one chunk per in-flight upload in memory, extend `io.quarkiverse.httptus.spi.BufferingUploadStore`. It implements the staged write for you -- `stageChunk` collects the stream, `commitChunk` calls your `appendBytes` and advances the record, `abortChunk` drops the buffer -- so you implement only the record methods, `appendBytes`, `concatenate`, `discardUpload`, the lock pair and `cleanupExpiredUploads`:
+If your backend appends whole byte arrays and you do not mind holding one chunk per in-flight upload in memory, extend `io.quarkiverse.http.tus.spi.BufferingUploadStore`. It implements the staged write for you -- `stageChunk` collects the stream, `commitChunk` calls your `appendBytes` and advances the record, `abortChunk` drops the buffer -- so you implement only the record methods, `appendBytes`, `concatenate`, `discardUpload`, the lock pair and `cleanupExpiredUploads`:
 
 [source,java]
 ----
@@ -199,12 +199,12 @@ If neither design suits, do not advertise `checksum`: a store that cannot honour
 
 == Verifying your store: the contract test
 
-The `io.quarkiverse.httptus:quarkus-http-tus-tck` artifact contains `AbstractUploadStoreContractTest`, an abstract JUnit class that checks a store against the rules above. Add it to your test classpath and extend it:
+The `io.quarkiverse.http.tus:quarkus-http-tus-tck` artifact contains `AbstractUploadStoreContractTest`, an abstract JUnit class that checks a store against the rules above. Add it to your test classpath and extend it:
 
 [source,xml,subs="attributes+"]
 ----
 <dependency>
-    <groupId>io.quarkiverse.httptus</groupId>
+    <groupId>io.quarkiverse.http.tus</groupId>
     <artifactId>quarkus-http-tus-tck</artifactId>
     <version>{project-version}</version>
     <scope>test</scope>

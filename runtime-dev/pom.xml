@@ -5,7 +5,7 @@
   <modelVersion>4.0.0</modelVersion>
 
   <parent>
-    <groupId>io.quarkiverse.httptus</groupId>
+    <groupId>io.quarkiverse.http.tus</groupId>
     <artifactId>quarkus-http-tus-parent</artifactId>
     <version>999-SNAPSHOT</version>
   </parent>
@@ -16,7 +16,7 @@
 
   <dependencies>
     <dependency>
-      <groupId>io.quarkiverse.httptus</groupId>
+      <groupId>io.quarkiverse.http.tus</groupId>
       <artifactId>quarkus-http-tus</artifactId>
       <version>${project.version}</version>
     </dependency>

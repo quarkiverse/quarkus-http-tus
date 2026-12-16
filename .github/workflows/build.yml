@@ -91,7 +91,7 @@ jobs:
         run: |
           results=integration-tests/target/surefire-reports
           for suite in TusS3StreamingTest S3UploadStoreContractTest; do
-            file="$results/TEST-io.quarkiverse.httptus.it.$suite.xml"
+            file="$results/TEST-io.quarkiverse.http.tus.it.$suite.xml"
             if [ ! -f "$file" ] || ! grep -q 'skipped="0"' "$file"; then
               echo "::error::$suite did not run: the S3 server is not reaching the tests"; exit 1
             fi
@@ -106,7 +106,7 @@ jobs:
         if: >-
           success() && matrix.java == 21 && github.event_name == 'push' && github.ref == 'refs/heads/main'
           && steps.maven-cache.outputs.cache-hit != 'true'
-        run: rm -rf ~/.m2/repository/io/quarkiverse/httptus
+        run: rm -rf ~/.m2/repository/io/quarkiverse/http/tus
       - name: Save the Maven repository
         if: >-
           success() && matrix.java == 21 && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -210,7 +210,7 @@ jobs:
         if: >-
           success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
           && steps.maven-cache.outputs.cache-hit != 'true'
-        run: rm -rf ~/.m2/repository/io/quarkiverse/httptus
+        run: rm -rf ~/.m2/repository/io/quarkiverse/http/tus
       - name: Save the Maven repository
         if: >-
           success() && github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -50,7 +50,7 @@ Add the extension dependency to your project.
 
 [source,kotlin,subs=attributes+]
 ----
-implementation("io.quarkiverse.httptus:quarkus-http-tus:{project-version}")
+implementation("io.quarkiverse.http.tus:quarkus-http-tus:{project-version}")
 ----
 
 === Maven
@@ -58,7 +58,7 @@ implementation("io.quarkiverse.httptus:quarkus-http-tus:{project-version}")
 [source,xml,subs=attributes+]
 ----
 <dependency>
-    <groupId>io.quarkiverse.httptus</groupId>
+    <groupId>io.quarkiverse.http.tus</groupId>
     <artifactId>quarkus-http-tus</artifactId>
     <version>{project-version}</version>
 </dependency>
@@ -138,7 +138,7 @@ The extension fires CDI events at each lifecycle point. Observe them in your app
 ----
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
-import io.quarkiverse.httptus.event.*;
+import io.quarkiverse.http.tus.event.*;
 
 @ApplicationScoped
 public class UploadEventHandler {
