@@ -546,9 +546,6 @@ public class TusUploadResource {
             }
 
             // Parsed before the lock is taken so that a rejection cannot leak it.
-            // checksum-trailer would read Upload-Checksum from the request trailers here, but
-            // HttpServerRequest cannot expose them until eclipse-vertx/vert.x#5253 ships. See the
-            // checksum-trailer branch, which builds against a patched vertx-core.
             BodyChecksum checksum = bodyChecksum(uploadChecksum);
             if (checksum.error() != null) {
                 return Uni.createFrom().item(tus(BAD_REQUEST).entity(checksum.error()).build());

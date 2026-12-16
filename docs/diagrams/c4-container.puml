@@ -1,5 +1,8 @@
 @startuml c4-container
+!include https://quarkus.io/assets/plantuml/themes/puml-theme-quarkus.puml
+skinparam dpi 96
 !include <C4/C4_Container>
+!include style-c4.iuml
 title Containers — inside the Quarkus application
 
 Person(uploader, "Upload client", "Speaks TUS 1.0.0")
@@ -9,7 +12,7 @@ System_Boundary(app, "Your Quarkus application") {
   Container(server, "quarkus-http-tus (server runtime)", "Quarkus REST, Vert.x, Mutiny", "Implements the TUS protocol at /tus: core, creation, termination, checksum, expiration, concatenation, defer-length. Streams request bodies to the store without buffering.")
   Container(client, "quarkus-http-tus-client", "Vert.x HttpClient, Mutiny", "Optional. TusProtocolClient (one call per TUS operation) and TusClient.upload() (chunk loop, HEAD resync, retry, checksum, parallel via concatenation).")
   Container(yourcode, "Your code", "CDI beans", "Observers of the TUS lifecycle events; optionally an UploadStore alternative that decides where bytes live.")
-  ContainerDb(local, "Local file store", "Bundled UploadStore", "Upload data files plus JSON sidecar metadata under quarkus.http-tus.upload-dir.")
+  ContainerDb(local, "Local file store", "Bundled UploadStore", "Upload data files plus JSON sidecar metadata under quarkus.http-tus.store.local.upload-dir.")
 }
 
 System_Ext(storage, "External storage", "Your UploadStore implementation's backend, e.g. S3 multipart")

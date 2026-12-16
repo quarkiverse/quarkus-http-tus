@@ -11,7 +11,8 @@ Quarkus extensions for the [TUS resumable upload protocol](https://tus.io/protoc
 
 ## Features
 
-- Full TUS v1.0.0 protocol implementation (creation, termination, checksum, expiration, concatenation, creation-with-upload, creation-defer-length)
+- TUS v1.0.0 core protocol, with the extensions creation, creation-with-upload, creation-defer-length, termination, checksum, expiration, concatenation and concatenation-unfinished
+- The only extension that is not supported yet is `checksum-trailer`: it needs HTTP request trailers, which Vert.x adds in version 5.3. Send `Upload-Checksum` as a request header instead. See [Checksum Trailers](https://docs.quarkiverse.io/quarkus-http-tus/dev/configuration.html#checksum-trailers)
 - Pluggable storage backends via SPI (`UploadStore` interface)
 - CDI lifecycle events for upload created, chunk received, upload completed, upload terminated, and concatenation completed
 - Optional SSE (Server-Sent Events) for real-time upload progress

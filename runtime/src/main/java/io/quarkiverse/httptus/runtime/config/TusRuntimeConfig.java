@@ -23,8 +23,8 @@ public interface TusRuntimeConfig {
      * Active TUS protocol extensions.
      * <p>
      * {@code checksum-trailer} is absent: reading HTTP request trailers needs
-     * eclipse-vertx/vert.x#5253, which Vert.x does not yet ship. Announcing it would invite
-     * clients to rely on verification that never happens.
+     * Vert.x 5.3 (eclipse-vertx/vert.x#5253). Announcing it would invite clients to rely on
+     * verification that never happens.
      */
     @WithDefault("creation,termination,checksum,expiration,concatenation,concatenation-unfinished,creation-with-upload,creation-defer-length")
     List<String> extensions();

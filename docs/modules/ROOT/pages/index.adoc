@@ -29,8 +29,13 @@ A Quarkus extension implementing the https://tus.io/protocols/resumable-upload[T
 | Upload data inline with the creation POST request
 
 | `creation-defer-length`
-| Defer declaring the upload size until the first PATCH
+| Declare the upload size with a later PATCH
+
+| `concatenation-unfinished`
+| Request the final upload while its partial uploads are still in progress
 |===
+
+The only extension of the protocol that is not supported yet is `checksum-trailer`. It needs HTTP request trailers, which Vert.x adds in version 5.3. See xref:configuration.adoc#checksum-trailers[Checksum Trailers].
 
 == Prerequisites
 
