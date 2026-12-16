@@ -74,7 +74,7 @@ jobs:
 
       - name: Start the S3 server
         run: |
-          docker run -d --name s3 -p 9000:9090 docker.io/adobe/s3mock
+          docker run -d --name s3 -p 9000:9090 docker.io/adobe/s3mock:5.2.3
           for i in $(seq 1 30); do
             if curl -s -o /dev/null http://localhost:9000/; then
               echo "S3 is up after ${i}s"; exit 0

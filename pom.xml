@@ -136,15 +136,12 @@
           <artifactId>maven-surefire-plugin</artifactId>
           <configuration>
             <argLine>@{argLine} ${test.argLine}</argLine>
-            <!-- One test JVM per module at a time keeps a local run from starving the host. -->
-            <forkCount>1</forkCount>
           </configuration>
         </plugin>
         <plugin>
           <artifactId>maven-failsafe-plugin</artifactId>
           <configuration>
             <argLine>@{argLine} ${test.argLine}</argLine>
-            <forkCount>1</forkCount>
           </configuration>
         </plugin>
         <plugin>
