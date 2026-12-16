@@ -8,7 +8,7 @@
   </parent>
   <artifactId>quarkus-http-tus</artifactId>
   <name>Quarkus HTTP TUS - Runtime</name>
-  <description>Receive large file uploads that continue where they stopped after a connection failure</description>
+  <description>Receive resumable file uploads over the TUS protocol, with CDI events, live progress, checksums, parallel uploads and pluggable storage</description>
 
   <dependencies>
     <dependency>
