@@ -11,10 +11,43 @@ Quarkus extensions for the [TUS resumable upload protocol](https://tus.io/protoc
 
 If the connection breaks during an upload, the client asks the server how many bytes it has, and continues from there.
 
-- `quarkus-http-tus` receives uploads. It stores them in a directory, or in a [storage backend of your own](https://docs.quarkiverse.io/quarkus-http-tus/dev/storage-spi.html), and fires CDI events.
-- `quarkus-http-tus-client` sends uploads to any TUS server, with retries, checksums and parallel uploads.
+- `quarkus-http-tus` is the server. It receives uploads.
+- `quarkus-http-tus-client` is the client. It sends uploads to any TUS server.
 
-The server supports all extensions of the protocol except `checksum-trailer`, which [needs a later version of Vert.x](https://docs.quarkiverse.io/quarkus-http-tus/dev/configuration.html#checksum-trailers).
+## Features
+
+### TUS protocol
+
+The server implements the core protocol 1.0.0 and all of its extensions except one:
+
+| Protocol extension | Supported | What it does |
+|---|---|---|
+| `creation` | Yes | Create an upload |
+| `creation-with-upload` | Yes | Send the first bytes in the request that creates the upload |
+| `creation-defer-length` | Yes | Start an upload before its length is known |
+| `termination` | Yes | Delete an upload |
+| `checksum` | Yes | Verify each chunk with SHA-1, MD5 or SHA-256 |
+| `checksum-trailer` | **Not yet** | Send the checksum after the chunk. This [needs Vert.x 5.3](https://docs.quarkiverse.io/quarkus-http-tus/dev/configuration.html#checksum-trailers). |
+| `expiration` | Yes | Remove uploads after a time that you choose |
+| `concatenation` | Yes | Upload parts in parallel, and join them |
+| `concatenation-unfinished` | Yes | Ask for the join before all parts are complete |
+
+### Server
+
+- **[CDI events](https://docs.quarkiverse.io/quarkus-http-tus/dev/cdi-events.html)**: run your code when an upload is created, receives a chunk, is complete, is joined from parts or is deleted.
+- **[Progress with SSE](https://docs.quarkiverse.io/quarkus-http-tus/dev/sse.html)**: show the progress of an upload in a browser. Optional.
+- **[Storage](https://docs.quarkiverse.io/quarkus-http-tus/dev/storage-spi.html)**: use the local directory, or write a backend for S3, a database or any other storage. A contract test checks your backend.
+- **[Authentication](https://docs.quarkiverse.io/quarkus-http-tus/dev/authentication.html)**: only the user who created an upload can access it. Optional.
+- **[Rate limits](https://docs.quarkiverse.io/quarkus-http-tus/dev/deployment.html#rate-limiting)**: limit the requests of each client. Optional.
+- **[Operations](https://docs.quarkiverse.io/quarkus-http-tus/dev/deployment.html)**: Micrometer metrics, a health check and the cleanup of abandoned uploads.
+
+### Client
+
+- **[Retries](https://docs.quarkiverse.io/quarkus-http-tus/dev/client.html#retries)**: continue after a failure from the last byte that the server has.
+- **[Parallel uploads](https://docs.quarkiverse.io/quarkus-http-tus/dev/client.html#parallel)**: split a file into parts, and send them at the same time.
+- **Checksums**, **progress callbacks** and **streams of unknown length**.
+
+Both extensions are reactive, and work in native executables.
 
 ## Getting started
 
