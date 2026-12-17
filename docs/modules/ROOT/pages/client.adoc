@@ -79,6 +79,69 @@ NOTE: If `quarkus.http-tus.client.url` is not set, the application starts, but e
 For all properties and their defaults, see the xref:config-reference.adoc[Configuration Reference].
 In a `TusUploadRequest`, you can set another chunk size, checksum algorithm and parallelism for one upload.
 
+[#follow]
+== Follow an upload
+
+The client fires no CDI events. Your code starts the upload, so it gets the news directly:
+
+[cols="1,2"]
+|===
+| News | How you get it
+
+| The server created the upload
+| `onCreated` gets its URL
+
+| The server received more bytes
+| `onProgress` gets the number of bytes
+
+| The upload is complete
+| The `Uni` emits the result
+
+| The upload failed
+| The `Uni` fails
+|===
+
+To tell other parts of your application, fire an event of your own. It can have data that the client does not know, such as the number of an order:
+
+[source,java]
+----
+import java.nio.file.Path;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
+import jakarta.inject.Inject;
+
+import io.quarkiverse.http.tus.client.TusClient;
+import io.quarkiverse.http.tus.client.TusUploadRequest;
+import io.quarkiverse.http.tus.client.model.TusUploadResult;
+import io.quarkiverse.http.tus.client.source.UploadSource;
+import io.smallrye.mutiny.Uni;
+import io.vertx.core.Vertx;
+
+@ApplicationScoped
+public class InvoiceUploader {
+
+    public record InvoiceUploaded(String orderId, String url) {
+    }
+
+    @Inject
+    TusClient client;
+
+    @Inject
+    Vertx vertx;
+
+    @Inject
+    Event<InvoiceUploaded> uploaded;
+
+    public Uni<TusUploadResult> upload(String orderId, Path invoice) {
+        return client.upload(TusUploadRequest.builder(UploadSource.ofFile(vertx, invoice)).build())
+                .invoke(result -> uploaded.fire(new InvoiceUploaded(orderId, result.url())));
+    }
+}
+----
+
+The callbacks and the observers of this event can run on an event loop, so they must not block.
+
 == Choose where the bytes come from
 
 An `UploadSource` provides the bytes:
