@@ -45,7 +45,8 @@ The server implements the core protocol 1.0.0 and all of its extensions except o
 
 - **[Retries](https://docs.quarkiverse.io/quarkus-http-tus/dev/client.html#retries)**: continue after a failure from the last byte that the server has.
 - **[Parallel uploads](https://docs.quarkiverse.io/quarkus-http-tus/dev/client.html#parallel)**: split a file into parts, and send them at the same time.
-- **Checksums**, **progress callbacks** and **streams of unknown length**.
+- **Callbacks**: get the URL when the server creates the upload, and follow the progress.
+- **Checksums** and **streams of unknown length**.
 
 Both extensions are reactive, and work in native executables.
 
