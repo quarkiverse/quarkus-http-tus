@@ -9,7 +9,7 @@
   </parent>
   <groupId>io.quarkiverse.http.tus</groupId>
   <artifactId>quarkus-http-tus-parent</artifactId>
-  <version>999-SNAPSHOT</version>
+  <version>0.1.0</version>
   <packaging>pom</packaging>
   <name>Quarkus HTTP TUS - Parent</name>
   <description>Quarkus extensions for the TUS resumable upload protocol</description>
@@ -27,7 +27,7 @@
     <connection>scm:git:git@github.com:quarkiverse/quarkus-http-tus.git</connection>
     <developerConnection>scm:git:git@github.com:quarkiverse/quarkus-http-tus.git</developerConnection>
     <url>https://github.com/quarkiverse/quarkus-http-tus</url>
-    <tag>HEAD</tag>
+    <tag>0.1.0</tag>
   </scm>
 
   <modules>
